@@ -15,7 +15,7 @@ import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
 import okio.ByteString
-import org.concentus.OpusDecoder
+import io.github.jaredmdobson.OpusDecoder
 import org.json.JSONObject
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -120,7 +120,7 @@ class NativeTimelinePlayer(
                 copy(
                     paused = true,
                     locked = false,
-                    statusTitle = if (connected.get()) "本机已暂停" else statusTitle,
+                    statusTitle = if (this@NativeTimelinePlayer.connected.get()) "本机已暂停" else statusTitle,
                     statusDetail = "点击播放后将重新对齐时间轴并恢复出声。"
                 )
             }
@@ -129,7 +129,7 @@ class NativeTimelinePlayer(
             updateState {
                 copy(
                     paused = false,
-                    statusTitle = if (connected.get()) "正在同步对齐" else statusTitle,
+                    statusTitle = if (this@NativeTimelinePlayer.connected.get()) "正在同步对齐" else statusTitle,
                     statusDetail = "正在重新对准统一时间线…"
                 )
             }
