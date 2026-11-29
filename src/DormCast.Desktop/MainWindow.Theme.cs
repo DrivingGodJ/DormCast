@@ -35,17 +35,32 @@ public sealed partial class MainWindow
             if (element is TextBlock label) label.Foreground = new SolidColorBrush(text);
             if (element is Button button)
             {
+                var isNav = ReferenceEquals(button, _tabBroadcast) || ReferenceEquals(button, _tabReceive);
                 var isPrimary = ReferenceEquals(button, _start)
                     || ReferenceEquals(button, _rxConnectBtn)
                     || ReferenceEquals(button, _rxPlayPauseBtn)
                     || (!_receiveMode && ReferenceEquals(button, _tabBroadcast))
                     || (_receiveMode && ReferenceEquals(button, _tabReceive));
-                button.Background = new SolidColorBrush(isPrimary ? accent : dark ? ColorHelper.FromArgb(160, 64, 68, 65) : ColorHelper.FromArgb(185, 255, 255, 255));
-                button.Foreground = new SolidColorBrush(isPrimary ? onAccent : text);
+                if (isPrimary)
+                {
+                    button.Background = new SolidColorBrush(accent);
+                    button.Foreground = new SolidColorBrush(onAccent);
+                }
+                else if (isNav)
+                {
+                    button.Background = new SolidColorBrush(dark ? ColorHelper.FromArgb(40, 255, 255, 255) : ColorHelper.FromArgb(55, 255, 255, 255));
+                    button.Foreground = new SolidColorBrush(text);
+                }
+                else
+                {
+                    button.Background = new SolidColorBrush(dark ? ColorHelper.FromArgb(160, 64, 68, 65) : ColorHelper.FromArgb(185, 255, 255, 255));
+                    button.Foreground = new SolidColorBrush(text);
+                }
             }
             if (element is Border border)
             {
                 if (Equals(border.Tag, "card")) { border.Background = new SolidColorBrush(dark ? ColorHelper.FromArgb(165, 32, 37, 33) : ColorHelper.FromArgb(185, 255, 255, 255)); border.BorderBrush = new SolidColorBrush(dark ? ColorHelper.FromArgb(110, 106, 119, 108) : ColorHelper.FromArgb(70, 80, 96, 83)); }
+                else if (Equals(border.Tag, "sidebar")) { border.Background = new SolidColorBrush(dark ? ColorHelper.FromArgb(130, 24, 29, 25) : ColorHelper.FromArgb(145, 248, 251, 248)); border.BorderBrush = new SolidColorBrush(dark ? ColorHelper.FromArgb(95, 106, 119, 108) : ColorHelper.FromArgb(65, 80, 96, 83)); }
                 if (border.Child != null) Theme(border.Child);
             }
             if (element is Panel panel) foreach (var child in panel.Children) Theme(child);

@@ -38,7 +38,7 @@ public sealed partial class MainWindow : Window
         AppWindow.SetIcon(Path.Combine(AppContext.BaseDirectory, "Assets", "dormcast.ico"));
         var scale = GetDpiForWindow(_window) / 96.0;
         var display = DisplayArea.GetFromWindowId(AppWindow.Id, DisplayAreaFallback.Primary).WorkArea;
-        var width = Math.Min((int)(1160 * scale), display.Width - 48); var height = Math.Min((int)(860 * scale), display.Height - 48);
+        var width = Math.Min((int)(1240 * scale), display.Width - 48); var height = Math.Min((int)(860 * scale), display.Height - 48);
         AppWindow.Resize(new SizeInt32(width, height)); AppWindow.Move(new PointInt32(display.X + (display.Width - width) / 2, display.Y + (display.Height - height) / 2));
         BuildLayout(); Content = _root; InitializeTheme();
         _name.Text = _options.Name; _port.Value = _options.Port;
