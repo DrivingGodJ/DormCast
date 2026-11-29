@@ -19,6 +19,17 @@ object RoomStore {
     private const val KEY_ROOMS = "rooms_json"
     private val TOKEN_REGEX = Regex("^[a-fA-F0-9]{64}$")
 
+    fun extractToken(joinUrl: String): String? {
+        val fragment = runCatching { Uri.parse(joinUrl.trim()).fragment }.getOrNull() ?: return null
+        val token = fragment.split('&')
+            .mapNotNull { part ->
+                val idx = part.indexOf('=')
+                if (idx > 0 && part.substring(0, idx) == "join") part.substring(idx + 1) else null
+            }
+            .firstOrNull() ?: return null
+        return token.takeIf { TOKEN_REGEX.matches(it) }
+    }
+
     fun parseJoinUrl(raw: String): SavedRoom? {
         val trimmed = raw.trim()
         val uri = runCatching { Uri.parse(trimmed) }.getOrNull() ?: return null

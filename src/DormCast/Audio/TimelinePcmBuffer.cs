@@ -31,6 +31,11 @@ public sealed class TimelinePcmBuffer(int capacityFrames = 48000 * 4)
             return position;
         }
     }
+    public bool HasSample(long at)
+    {
+        if (at < 0) return false;
+        lock (_gate) return _tags[(int)(at % capacityFrames)] == at;
+    }
     float Sample(long at, int channel)
     {
         if (at < 0) return 0;

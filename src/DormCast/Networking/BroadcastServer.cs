@@ -19,7 +19,7 @@ public sealed class BroadcastServer(BroadcastOptions options, LanInterface nic, 
     readonly StableAddressPublisher _address = new();
     readonly IHostController _control = controller ?? new HostControlService(options);
     readonly bool _ownsController = controller == null;
-    readonly ConcurrentDictionary<string, ClientSession> _clients = new();
+    readonly ConcurrentDictionary<string, IClientSession> _clients = new();
     readonly ConcurrentDictionary<string, Task> _tasks = new();
     readonly SemaphoreSlim _slots = new(16);
     readonly CancellationTokenSource _stop = new();
@@ -90,6 +90,24 @@ public sealed class BroadcastServer(BroadcastOptions options, LanInterface nic, 
             {
                 var socket = await context.WebSockets.AcceptWebSocketAsync().ConfigureAwait(false);
                 var session = new ClientSession(socket, this, context.Connection.RemoteIpAddress!);
+                _clients[session.Id] = session;
+                var task = session.RunAsync(_stop.Token); _tasks[session.Id] = task;
+                try { await task.ConfigureAwait(false); }
+                finally { _clients.TryRemove(session.Id, out _); _tasks.TryRemove(session.Id, out _); Synchronization.Remove(session.Id); }
+            }
+            finally { _slots.Release(); }
+            return;
+        }
+        if (context.Request.Path == "/stream" && context.WebSockets.IsWebSocketRequest)
+        {
+            if (_stop.IsCancellationRequested) { context.Response.StatusCode = 503; return; }
+            var origin = context.Request.Headers.Origin.ToString();
+            if (!string.IsNullOrEmpty(origin) && origin != $"http://{context.Request.Host}") { context.Response.StatusCode = 403; return; }
+            if (!await _slots.WaitAsync(0).ConfigureAwait(false)) { context.Response.StatusCode = 429; return; }
+            try
+            {
+                var socket = await context.WebSockets.AcceptWebSocketAsync().ConfigureAwait(false);
+                var session = new TimelineSession(socket, this);
                 _clients[session.Id] = session;
                 var task = session.RunAsync(_stop.Token); _tasks[session.Id] = task;
                 try { await task.ConfigureAwait(false); }

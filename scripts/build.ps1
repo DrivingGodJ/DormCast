@@ -49,9 +49,17 @@ try {
     $installerName = "DormCast-$version-Setup-x64.exe"
     $installer = Get-Item -LiteralPath "artifacts/$installerName"
     $installerHash = (Get-FileHash -LiteralPath $installer.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
-    $manifest = @{ tag_name = "v$version"; draft = $false; prerelease = $false; body = "DormCast $version"; assets = @(@{ name = $installerName; size = $installer.Length; browser_download_url = "https://github.com/DrivingGodJ/DormCast/releases/download/v$version/$installerName"; digest = "sha256:$installerHash" }) } | ConvertTo-Json -Depth 5
+    $assets = @(@{ name = $installerName; size = $installer.Length; browser_download_url = "https://github.com/DrivingGodJ/DormCast/releases/download/v$version/$installerName"; digest = "sha256:$installerHash" })
+    $apkItem = Get-Item -LiteralPath "artifacts/DormCast-Receiver-$version.apk" -ErrorAction SilentlyContinue
+    if (-not $apkItem) { $apkItem = Get-ChildItem -LiteralPath 'artifacts' -Filter 'DormCast-Receiver-*.apk' -ErrorAction SilentlyContinue | Sort-Object LastWriteTimeUtc -Descending | Select-Object -First 1 }
+    if ($apkItem) {
+        $apkHash = (Get-FileHash -LiteralPath $apkItem.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+        $assets += @{ name = $apkItem.Name; size = $apkItem.Length; browser_download_url = "https://github.com/DrivingGodJ/DormCast/releases/download/v$version/$($apkItem.Name)"; digest = "sha256:$apkHash" }
+    }
+    $manifest = @{ tag_name = "v$version"; draft = $false; prerelease = $false; body = "DormCast $version"; assets = $assets } | ConvertTo-Json -Depth 5
     [IO.File]::WriteAllText((Join-Path $projectRoot 'artifacts/update.json'), $manifest, [Text.UTF8Encoding]::new($false))
     $releaseFiles = @("artifacts/$installerName", "artifacts/DormCast-$version-win-x64.zip", "artifacts/DormCast-$version-source.zip", 'artifacts/update.json')
+    if ($apkItem) { $releaseFiles += "artifacts/$($apkItem.Name)" }
     $checksums = foreach ($file in $releaseFiles) { (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash.ToLowerInvariant() + '  ' + [IO.Path]::GetFileName($file) }
     [IO.File]::WriteAllLines((Join-Path $projectRoot 'artifacts/SHA256SUMS.txt'), $checksums, [Text.UTF8Encoding]::new($false))
     Write-Host "Portable build: artifacts/DormCast-$version-win-x64.zip"

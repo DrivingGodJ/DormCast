@@ -17,13 +17,14 @@ public sealed partial class MainWindow
         _appearance.ColorValuesChanged += AppearanceChanged; ApplyTheme();
     }
     void AppearanceChanged(UISettings sender, object args) => DispatcherQueue.TryEnqueue(ApplyTheme);
+    void RefreshThemeColors() { _themeKey = null; ApplyTheme(); }
     void ApplyTheme()
     {
         if (_exiting) return;
         var dark = _root.ActualTheme == ElementTheme.Dark;
         var text = dark ? ColorHelper.FromArgb(255, 238, 242, 238) : ColorHelper.FromArgb(255, 28, 32, 29);
         var accent = _appearance.GetColorValue(UIColorType.Accent);
-        var key = $"{dark}:{accent}"; if (key == _themeKey) return; _themeKey = key;
+        var key = $"{dark}:{accent}:{_receiveMode}"; if (key == _themeKey) return; _themeKey = key;
         static double Linear(byte channel) { var value = channel / 255.0; return value <= 0.04045 ? value / 12.92 : Math.Pow((value + 0.055) / 1.055, 2.4); }
         var luminance = Linear(accent.R) * 0.2126 + Linear(accent.G) * 0.7152 + Linear(accent.B) * 0.0722;
         var onAccent = luminance > 0.179 ? Colors.Black : Colors.White;
@@ -34,8 +35,13 @@ public sealed partial class MainWindow
             if (element is TextBlock label) label.Foreground = new SolidColorBrush(text);
             if (element is Button button)
             {
-                button.Background = new SolidColorBrush(ReferenceEquals(button, _start) ? accent : dark ? ColorHelper.FromArgb(160, 64, 68, 65) : ColorHelper.FromArgb(185, 255, 255, 255));
-                button.Foreground = new SolidColorBrush(ReferenceEquals(button, _start) ? onAccent : text);
+                var isPrimary = ReferenceEquals(button, _start)
+                    || ReferenceEquals(button, _rxConnectBtn)
+                    || ReferenceEquals(button, _rxPlayPauseBtn)
+                    || (!_receiveMode && ReferenceEquals(button, _tabBroadcast))
+                    || (_receiveMode && ReferenceEquals(button, _tabReceive));
+                button.Background = new SolidColorBrush(isPrimary ? accent : dark ? ColorHelper.FromArgb(160, 64, 68, 65) : ColorHelper.FromArgb(185, 255, 255, 255));
+                button.Foreground = new SolidColorBrush(isPrimary ? onAccent : text);
             }
             if (element is Border border)
             {

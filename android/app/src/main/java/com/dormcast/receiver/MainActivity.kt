@@ -2,12 +2,9 @@ package com.dormcast.receiver
 
 import android.Manifest
 import android.annotation.SuppressLint
-import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
-import android.content.IntentFilter
 import android.content.pm.PackageManager
-import android.graphics.Color
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -15,15 +12,11 @@ import android.os.PowerManager
 import android.provider.Settings
 import android.view.Gravity
 import android.view.View
-import android.webkit.JavascriptInterface
-import android.webkit.PermissionRequest
-import android.webkit.WebChromeClient
-import android.webkit.WebSettings
-import android.webkit.WebView
-import android.webkit.WebViewClient
 import android.widget.Button
 import android.widget.EditText
+import android.widget.ImageView
 import android.widget.LinearLayout
+import android.widget.SeekBar
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
@@ -36,12 +29,12 @@ import com.journeyapps.barcodescanner.ScanOptions
 import java.net.HttpURLConnection
 import java.net.URL
 import java.util.concurrent.Executors
+import kotlin.math.roundToInt
 
 class MainActivity : AppCompatActivity() {
 
     private lateinit var homeContainer: View
     private lateinit var playerContainer: View
-    private lateinit var webView: WebView
     private lateinit var inputJoinUrl: EditText
     private lateinit var savedRoomsList: LinearLayout
     private lateinit var discoveredList: LinearLayout
@@ -49,11 +42,31 @@ class MainActivity : AppCompatActivity() {
     private lateinit var txtCurrentRoom: TextView
     private lateinit var btnBatteryOptimize: Button
 
+    // Native timeline player views
+    private lateinit var txtSyncStatusTitle: TextView
+    private lateinit var imgCover: ImageView
+    private lateinit var txtSongTitle: TextView
+    private lateinit var txtSongArtist: TextView
+    private lateinit var txtSongAlbum: TextView
+    private lateinit var txtSyncDetail: TextView
+    private lateinit var btnLocalToggle: Button
+    private lateinit var txtMetricsLine: TextView
+    private lateinit var txtHwOffset: TextView
+    private lateinit var btnHostPrev: Button
+    private lateinit var btnHostPlayPause: Button
+    private lateinit var btnHostNext: Button
+    private lateinit var btnHostMute: Button
+    private lateinit var seekHostVolume: SeekBar
+    private lateinit var txtHostVolume: TextView
+    private lateinit var txtRemoteFeedback: TextView
+
     private lateinit var discovery: LanDiscovery
     private val probePool = Executors.newCachedThreadPool()
     private val roomOnlineMap = mutableMapOf<String, Boolean>()
     private var discoveredHosts: List<DiscoveredHost> = emptyList()
     private var currentRoom: SavedRoom? = null
+    private var volumeDragging = false
+    private var latestUiState: PlayerUiState? = null
 
     private val scanLauncher = registerForActivityResult(ScanContract()) { result ->
         val raw = result.contents ?: return@registerForActivityResult
@@ -62,21 +75,12 @@ class MainActivity : AppCompatActivity() {
 
     private val notifPermLauncher = registerForActivityResult(ActivityResultContracts.RequestPermission()) { }
 
-    private val toggleReceiver = object : BroadcastReceiver() {
-        override fun onReceive(context: Context?, intent: Intent?) {
-            if (intent?.action == PlaybackForegroundService.BROADCAST_TOGGLE_PLAYBACK) {
-                webView.evaluateJavascript("window.DormCastPlayer && window.DormCastPlayer.toggle();", null)
-            }
-        }
-    }
-
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_main)
 
         homeContainer = findViewById(R.id.homeContainer)
         playerContainer = findViewById(R.id.playerContainer)
-        webView = findViewById(R.id.webView)
         inputJoinUrl = findViewById(R.id.inputJoinUrl)
         savedRoomsList = findViewById(R.id.savedRoomsList)
         discoveredList = findViewById(R.id.discoveredList)
@@ -84,7 +88,23 @@ class MainActivity : AppCompatActivity() {
         txtCurrentRoom = findViewById(R.id.txtCurrentRoom)
         btnBatteryOptimize = findViewById(R.id.btnBatteryOptimize)
 
-        setupWebView()
+        txtSyncStatusTitle = findViewById(R.id.txtSyncStatusTitle)
+        imgCover = findViewById(R.id.imgCover)
+        txtSongTitle = findViewById(R.id.txtSongTitle)
+        txtSongArtist = findViewById(R.id.txtSongArtist)
+        txtSongAlbum = findViewById(R.id.txtSongAlbum)
+        txtSyncDetail = findViewById(R.id.txtSyncDetail)
+        btnLocalToggle = findViewById(R.id.btnLocalToggle)
+        txtMetricsLine = findViewById(R.id.txtMetricsLine)
+        txtHwOffset = findViewById(R.id.txtHwOffset)
+        btnHostPrev = findViewById(R.id.btnHostPrev)
+        btnHostPlayPause = findViewById(R.id.btnHostPlayPause)
+        btnHostNext = findViewById(R.id.btnHostNext)
+        btnHostMute = findViewById(R.id.btnHostMute)
+        seekHostVolume = findViewById(R.id.seekHostVolume)
+        txtHostVolume = findViewById(R.id.txtHostVolume)
+        txtRemoteFeedback = findViewById(R.id.txtRemoteFeedback)
+
         requestNotificationPermissionIfNeeded()
 
         findViewById<Button>(R.id.btnScanQr).setOnClickListener { launchQrScanner() }
@@ -93,7 +113,40 @@ class MainActivity : AppCompatActivity() {
         }
         findViewById<Button>(R.id.btnRefreshLan).setOnClickListener { refreshAllSources() }
         findViewById<Button>(R.id.btnBackRooms).setOnClickListener { leaveRoomToHome() }
-        findViewById<Button>(R.id.btnReloadPage).setOnClickListener { webView.reload() }
+        findViewById<Button>(R.id.btnReloadPage).setOnClickListener {
+            startService(Intent(this, PlaybackForegroundService::class.java).setAction(PlaybackForegroundService.ACTION_RECONNECT))
+        }
+        btnLocalToggle.setOnClickListener {
+            startService(Intent(this, PlaybackForegroundService::class.java).setAction(PlaybackForegroundService.ACTION_TOGGLE))
+        }
+        findViewById<Button>(R.id.btnHwMinus).setOnClickListener { adjustHardwareOffset(-10) }
+        findViewById<Button>(R.id.btnHwPlus).setOnClickListener { adjustHardwareOffset(10) }
+        btnHostPrev.setOnClickListener { sendHostControl("previous") }
+        btnHostPlayPause.setOnClickListener {
+            val s = latestUiState
+            val action = when {
+                s?.hostPlaying == true -> "pause"
+                s?.hostHasSession == true -> "play"
+                else -> "toggle"
+            }
+            sendHostControl(action)
+        }
+        btnHostNext.setOnClickListener { sendHostControl("next") }
+        btnHostMute.setOnClickListener {
+            val nextMuted = !(latestUiState?.volumeMuted ?: false)
+            sendHostControl("mute", muted = nextMuted)
+        }
+        seekHostVolume.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
+                if (fromUser) {
+                    txtHostVolume.text = "$progress%"
+                    sendHostControl("volume", level = progress / 100f)
+                }
+            }
+            override fun onStartTrackingTouch(seekBar: SeekBar?) { volumeDragging = true }
+            override fun onStopTrackingTouch(seekBar: SeekBar?) { volumeDragging = false }
+        })
+
         btnBatteryOptimize.setOnClickListener { requestIgnoreBatteryOptimization() }
 
         discovery = LanDiscovery(this) { hosts ->
@@ -101,14 +154,9 @@ class MainActivity : AppCompatActivity() {
             renderDiscoveredHosts()
         }
 
-        val filter = IntentFilter(PlaybackForegroundService.BROADCAST_TOGGLE_PLAYBACK)
-        ContextCompat.registerReceiver(this, toggleReceiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
-
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
                 if (playerContainer.visibility == View.VISIBLE) {
-                    // Keep music playing in background when pressing Home/Back on player screen?
-                    // Return to room picker cleanly; user can press Home to minimize while playing.
                     leaveRoomToHome()
                 } else {
                     isEnabled = false
@@ -117,6 +165,14 @@ class MainActivity : AppCompatActivity() {
             }
         })
 
+        PlaybackForegroundService.currentState()?.let { active ->
+            if (active.connected || active.hostLabel.isNotBlank()) {
+                homeContainer.visibility = View.GONE
+                playerContainer.visibility = View.VISIBLE
+                renderPlayerState(active)
+            }
+        }
+
         renderSavedRooms()
         refreshAllSources()
     }
@@ -124,6 +180,7 @@ class MainActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         updateBatteryButtonState()
+        PlaybackForegroundService.setStateListener { state -> renderPlayerState(state) }
         if (homeContainer.visibility == View.VISIBLE) {
             discovery.start()
             probeSavedRooms()
@@ -132,40 +189,17 @@ class MainActivity : AppCompatActivity() {
 
     override fun onPause() {
         super.onPause()
-        // Intentionally DO NOT call webView.onPause() or pauseTimers() so background / screen-off
-        // WebRTC audio and host synchronization stay alive under PlaybackForegroundService.
+        PlaybackForegroundService.setStateListener(null)
         if (homeContainer.visibility == View.VISIBLE) {
             discovery.stop()
         }
     }
 
     override fun onDestroy() {
+        PlaybackForegroundService.setStateListener(null)
         discovery.stop()
-        runCatching { unregisterReceiver(toggleReceiver) }
         probePool.shutdownNow()
-        stopService(Intent(this, PlaybackForegroundService::class.java))
-        webView.destroy()
         super.onDestroy()
-    }
-
-    @SuppressLint("SetJavaScriptEnabled")
-    private fun setupWebView() {
-        webView.setBackgroundColor(Color.parseColor("#101612"))
-        webView.settings.apply {
-            javaScriptEnabled = true
-            domStorageEnabled = true
-            mediaPlaybackRequiresUserGesture = false
-            cacheMode = WebSettings.LOAD_NO_CACHE
-            mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
-            userAgentString = "$userAgentString DormCastAndroid/0.7.1"
-        }
-        webView.addJavascriptInterface(DormCastBridge(), "DormCastAndroid")
-        webView.webViewClient = object : WebViewClient() {}
-        webView.webChromeClient = object : WebChromeClient() {
-            override fun onPermissionRequest(request: PermissionRequest) {
-                request.grant(request.resources)
-            }
-        }
     }
 
     private fun launchQrScanner() {
@@ -197,18 +231,85 @@ class MainActivity : AppCompatActivity() {
         playerContainer.visibility = View.VISIBLE
         txtCurrentRoom.text = "${room.name} (${room.host}:${room.port})"
 
-        startForegroundPlaybackService(room.name, "正在连接局域网主机…", "", false)
-        webView.loadUrl(room.joinUrl)
+        val intent = Intent(this, PlaybackForegroundService::class.java).apply {
+            action = PlaybackForegroundService.ACTION_CONNECT
+            putExtra(PlaybackForegroundService.EXTRA_ROOM_ID, room.id)
+            putExtra(PlaybackForegroundService.EXTRA_ROOM_NAME, room.name)
+            putExtra(PlaybackForegroundService.EXTRA_JOIN_URL, room.joinUrl)
+            putExtra(PlaybackForegroundService.EXTRA_HOST, room.host)
+            putExtra(PlaybackForegroundService.EXTRA_PORT, room.port)
+        }
+        ContextCompat.startForegroundService(this, intent)
     }
 
     private fun leaveRoomToHome() {
-        webView.loadUrl("about:blank")
         currentRoom = null
-        stopService(Intent(this, PlaybackForegroundService::class.java))
+        startService(Intent(this, PlaybackForegroundService::class.java).setAction(PlaybackForegroundService.ACTION_DISCONNECT))
         playerContainer.visibility = View.GONE
         homeContainer.visibility = View.VISIBLE
         renderSavedRooms()
         refreshAllSources()
+    }
+
+    private fun adjustHardwareOffset(delta: Int) {
+        startService(Intent(this, PlaybackForegroundService::class.java).apply {
+            action = PlaybackForegroundService.ACTION_HW_OFFSET
+            putExtra(PlaybackForegroundService.EXTRA_HW_DELTA, delta)
+        })
+    }
+
+    private fun sendHostControl(action: String, level: Float? = null, muted: Boolean? = null) {
+        startService(Intent(this, PlaybackForegroundService::class.java).apply {
+            this.action = PlaybackForegroundService.ACTION_CONTROL
+            putExtra(PlaybackForegroundService.EXTRA_CTRL_ACTION, action)
+            if (level != null) putExtra(PlaybackForegroundService.EXTRA_CTRL_LEVEL, level)
+            if (muted != null) putExtra(PlaybackForegroundService.EXTRA_CTRL_MUTED, muted)
+        })
+    }
+
+    private fun renderPlayerState(state: PlayerUiState) {
+        latestUiState = state
+        txtCurrentRoom.text = if (state.hostLabel.isNotBlank()) "${state.roomName} (${state.hostLabel})" else state.roomName
+        txtSyncStatusTitle.text = state.statusTitle
+        txtSongTitle.text = state.songTitle
+        txtSongArtist.text = state.songArtist
+        txtSongAlbum.text = state.songAlbum
+        txtSyncDetail.text = state.statusDetail
+        btnLocalToggle.text = if (state.paused) "继续收听" else "暂停本机收听"
+        txtHwOffset.text = "额外硬件校准（蓝牙等）：${state.hardwareOffsetMs} ms"
+
+        val targetStr = if (state.syncEnabled) "${state.targetMs.roundToInt()}ms" else "关"
+        val rttStr = state.clockRttMs?.let { String.format("%.1fms", it) } ?: "—"
+        val bufStr = if (state.outputLatencyMs > 0) String.format("%.0fms", state.outputLatencyMs) else "—"
+        val errStr = state.alignmentErrorMs?.let { String.format("%+.1fms", it) } ?: "—"
+        txtMetricsLine.text = "目标：$targetStr · 校时RTT：$rttStr · 输出缓冲：$bufStr · 偏差：$errStr"
+
+        if (state.coverBitmap != null) imgCover.setImageBitmap(state.coverBitmap)
+        else imgCover.setImageResource(R.mipmap.ic_launcher)
+
+        val remoteOn = state.connected && state.remoteEnabled
+        btnHostPrev.isEnabled = remoteOn
+        btnHostPlayPause.isEnabled = remoteOn
+        btnHostNext.isEnabled = remoteOn
+        btnHostPlayPause.text = if (state.hostPlaying) "暂停主机" else "播放主机"
+
+        val volOn = remoteOn && state.volumeAvailable
+        btnHostMute.isEnabled = volOn
+        seekHostVolume.isEnabled = volOn
+        btnHostMute.text = if (state.volumeMuted) "取消静音" else "静音"
+        if (volOn && !volumeDragging) {
+            val pct = (state.volumeLevel * 100f).roundToInt().coerceIn(0, 100)
+            seekHostVolume.progress = pct
+            txtHostVolume.text = if (state.volumeMuted) "静音" else "$pct%"
+        } else if (!volOn) {
+            txtHostVolume.text = "—"
+        }
+
+        txtRemoteFeedback.text = state.remoteFeedback ?: when {
+            !state.connected -> "连接后可远程控制主机播放、切歌与音量"
+            !state.remoteEnabled -> "主机已在设置中关闭远程控制"
+            else -> "可控制主机播放、暂停、切歌与音量"
+        }
     }
 
     private fun refreshAllSources() {
@@ -365,17 +466,6 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun startForegroundPlaybackService(title: String, artist: String, album: String, playing: Boolean) {
-        val intent = Intent(this, PlaybackForegroundService::class.java).apply {
-            action = PlaybackForegroundService.ACTION_UPDATE
-            putExtra(PlaybackForegroundService.EXTRA_TITLE, title)
-            putExtra(PlaybackForegroundService.EXTRA_ARTIST, artist)
-            putExtra(PlaybackForegroundService.EXTRA_ALBUM, album)
-            putExtra(PlaybackForegroundService.EXTRA_PLAYING, playing)
-        }
-        ContextCompat.startForegroundService(this, intent)
-    }
-
     private fun requestNotificationPermissionIfNeeded() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             if (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
@@ -408,39 +498,6 @@ class MainActivity : AppCompatActivity() {
             startActivity(intent)
         }.onFailure {
             startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
-        }
-    }
-
-    inner class DormCastBridge {
-        @JavascriptInterface
-        fun onMediaUpdate(title: String?, artist: String?, album: String?, playbackState: String?) {
-            val safeTitle = title?.takeIf { it.isNotBlank() } ?: "宿舍之音"
-            val safeArtist = artist?.takeIf { it.isNotBlank() } ?: "局域网实时广播"
-            val safeAlbum = album.orEmpty()
-            val isPlaying = playbackState == "playing"
-            runOnUiThread {
-                currentRoom?.let { room ->
-                    if (safeTitle != "正在广播系统声音" && safeTitle != "宿舍之音") {
-                        txtCurrentRoom.text = safeTitle
-                    }
-                    // Update room name if web title reported station name
-                    val pageTitle = webView.title?.removeSuffix(" · 一起听")?.trim()
-                    if (!pageTitle.isNullOrBlank() && pageTitle != room.name) {
-                        RoomStore.updateName(this@MainActivity, room.id, pageTitle)
-                        currentRoom = room.copy(name = pageTitle)
-                    }
-                }
-                startForegroundPlaybackService(safeTitle, safeArtist, safeAlbum, isPlaying)
-            }
-        }
-
-        @JavascriptInterface
-        fun onCoverUpdate(dataUrl: String?) {
-            val intent = Intent(this@MainActivity, PlaybackForegroundService::class.java).apply {
-                action = PlaybackForegroundService.ACTION_COVER
-                putExtra(PlaybackForegroundService.EXTRA_COVER_DATA_URL, dataUrl.orEmpty())
-            }
-            startService(intent)
         }
     }
 }

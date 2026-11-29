@@ -172,4 +172,72 @@ public sealed partial class MainWindow
             else _detail.Text = "仍未检测到虚拟声卡，请确认已完成安装并重启电脑。";
         }
     }
+
+    async Task DownloadLatestAssetToDesktopAsync(bool isApk)
+    {
+        if (_exiting || _dialogOpen || _root.XamlRoot == null) return;
+        _dialogOpen = true;
+        _downloadApk.IsEnabled = _downloadExe.IsEnabled = false;
+        try
+        {
+            using var client = new GitHubReleaseClient();
+            using var cancel = CancellationTokenSource.CreateLinkedTokenSource(_exitCancel.Token);
+            var bar = new ProgressBar { Minimum = 0, Maximum = 100 };
+            var label = Label(isApk ? "正在获取最新版安卓 APK 信息…" : "正在获取最新版 Windows 安装包信息…", 14);
+            var progressDialog = new ContentDialog
+            {
+                XamlRoot = _root.XamlRoot,
+                RequestedTheme = _root.ActualTheme,
+                Title = isApk ? "下载安卓 APK 到桌面" : "下载 Windows 安装包到桌面",
+                Content = Stack(label, bar),
+                CloseButtonText = "取消"
+            };
+            progressDialog.CloseButtonClick += (_, _) => cancel.Cancel();
+            var shown = progressDialog.ShowAsync();
+            string savedPath;
+            try
+            {
+                var asset = isApk
+                    ? await client.FindLatestApkAsync(CurrentVersion, cancel.Token)
+                    : await client.FindLatestInstallerAsync(CurrentVersion, cancel.Token);
+                var desktop = Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory);
+                var destination = Path.Combine(desktop, asset.Name);
+                label.Text = $"正在下载 {asset.Name}…";
+                savedPath = await client.DownloadAssetAsync(asset, destination,
+                    new Progress<double>(p => { bar.Value = p * 100; label.Text = $"正在下载 {asset.Name}：{p:P0} · 完成后将自动校验 SHA-256"; }),
+                    cancel.Token);
+            }
+            finally
+            {
+                progressDialog.Hide();
+                await shown;
+            }
+            _detail.Text = $"已下载到桌面：{savedPath}";
+            var done = new ContentDialog
+            {
+                XamlRoot = _root.XamlRoot,
+                RequestedTheme = _root.ActualTheme,
+                Title = "下载完成并已通过 SHA-256 校验",
+                Content = Label(isApk
+                    ? $"安卓接收端已保存到桌面：\n{savedPath}\n\n请传输到安卓手机安装，在 App 内扫码即可使用原生时间轴引擎同步收听。"
+                    : $"Windows 安装包已保存到桌面：\n{savedPath}\n\n可发送给宿舍其他 Windows 电脑安装，安装后切换到「接收（收听）」页面即可同步收听。", 14),
+                PrimaryButtonText = "打开桌面目录",
+                CloseButtonText = "知道了",
+                DefaultButton = ContentDialogButton.Primary
+            };
+            if (await done.ShowAsync() == ContentDialogResult.Primary)
+                Process.Start(new ProcessStartInfo("explorer.exe", $"/select,\"{savedPath}\"") { UseShellExecute = true });
+        }
+        catch (OperationCanceledException) { _detail.Text = "下载已取消。"; }
+        catch (Exception ex)
+        {
+            _dialogOpen = false;
+            await MessageAsync("下载未完成", ex.Message + "\n官方发布页：" + GitHubReleaseClient.ReleasePage);
+        }
+        finally
+        {
+            _dialogOpen = false;
+            _downloadApk.IsEnabled = _downloadExe.IsEnabled = true;
+        }
+    }
 }

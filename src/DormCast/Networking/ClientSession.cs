@@ -10,7 +10,7 @@ using DormCast.Transport;
 
 namespace DormCast.Networking;
 
-public sealed class ClientSession(WebSocket socket, BroadcastServer server, IPAddress signalAddress)
+public sealed class ClientSession(WebSocket socket, BroadcastServer server, IPAddress signalAddress) : IClientSession
 {
     sealed record ClockPong(double ClientMs, double ReceivedMs);
     readonly Channel<object> _outgoing = Channel.CreateBounded<object>(new BoundedChannelOptions(32)

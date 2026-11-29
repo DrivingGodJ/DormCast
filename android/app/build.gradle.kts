@@ -11,8 +11,8 @@ android {
         applicationId = "com.dormcast.receiver"
         minSdk = 26
         targetSdk = 35
-        versionCode = 71
-        versionName = "0.7.1"
+        versionCode = 80
+        versionName = "0.8.0"
     }
 
     buildTypes {
@@ -44,4 +44,6 @@ dependencies {
     implementation("androidx.media:media:1.7.0")
     implementation("com.google.android.material:material:1.12.0")
     implementation("com.journeyapps:zxing-android-embedded:4.3.0")
+    implementation("com.squareup.okhttp3:okhttp:4.12.0")
+    implementation("io.github.jaredmdobson:concentus:1.0.1")
 }

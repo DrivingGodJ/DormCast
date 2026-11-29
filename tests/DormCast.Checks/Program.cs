@@ -34,6 +34,7 @@ if (args.Contains("--feature-checks")) { await FeatureChecks.RunAsync(); return;
 if (args.Contains("--dual-join-check")) { await DualJoinChecks.RunAsync(); return; }
 if (args.Contains("--remote-control-check")) { await RemoteControlChecks.RunAsync(); return; }
 if (args.Contains("--cover-theme-check")) { await CoverThemeChecks.RunAsync(); return; }
+if (args.Contains("--timeline-stream-check")) { await TimelineStreamChecks.RunAsync(); return; }
 if (args.Contains("--serve-cover-demo"))
 {
     var pIdx = Array.IndexOf(args, "--port");

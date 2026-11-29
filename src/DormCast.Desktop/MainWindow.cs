@@ -54,6 +54,9 @@ public sealed partial class MainWindow : Window
         _captureDevice.SelectionChanged += (_, _) => OnAudioSelectionChanged();
         _output.SelectionChanged += (_, _) => OnAudioSelectionChanged();
         _hostPlayback.Click += (_, _) => OnAudioSelectionChanged();
+        _downloadApk.Click += async (_, _) => await DownloadLatestAssetToDesktopAsync(isApk: true);
+        _downloadExe.Click += async (_, _) => await DownloadLatestAssetToDesktopAsync(isApk: false);
+        InitializeReceiverUi();
         _slider.ValueChanged += (_, _) => { if (_presenting || !_slider.IsEnabled) return; _lastInput = Stopwatch.GetTimestamp(); _percent.Text = $"{_slider.Value:0}%"; _volume.RequestLevel((float)_slider.Value / 100); };
         _timer = DispatcherQueue.CreateTimer(); _timer.Interval = TimeSpan.FromMilliseconds(500); _timer.Tick += async (_, _) => await TickAsync(); _timer.Start();
         _copy.IsEnabled = false; _ = InitializeAsync();
@@ -294,6 +297,7 @@ public sealed partial class MainWindow : Window
                 else { SetText(_capture, snapshot.device); SetText(_listeners, $"{snapshot.count} 台设备"); SetText(_sync, $"{snapshot.sync?.TargetMs:0} ms"); SetText(_network, $"{snapshot.address} · {snapshot.sync?.Direction switch { "decreasing" => "延迟正在回落", "settling" => "观察后回落", _ => "已连接" }}"); PresentClients(snapshot.rows); }
             }
             else if (!_host.Running) { SetText(_listeners, "0 台设备"); SetText(_sync, "等待测量"); PresentClients([]); }
+            if (_receiveMode || _receiver != null) await TickReceiverAsync();
         }
         catch (Exception ex) { AppLog.Write("Desktop snapshot", ex); }
         finally { _presenting = false; _ticking = false; }
@@ -309,7 +313,7 @@ public sealed partial class MainWindow : Window
     async Task ExitAsync()
     {
         if (_exiting) return; _exiting = true; _exitCancel.Cancel(); _timer.Stop(); _root.IsHitTestVisible = false;
-        try { await Task.Run(async () => { await _host.DisposeAsync(); _volume.Dispose(); await _music.DisposeAsync(); }); }
+        try { await Task.Run(async () => { await DisposeReceiverAsync(); await _host.DisposeAsync(); _volume.Dispose(); await _music.DisposeAsync(); }); }
         catch (Exception ex) { AppLog.Write("Desktop cleanup", ex); }
         finally { _appearance.ColorValuesChanged -= AppearanceChanged; _tray.Dispose(); _exitCancel.Dispose(); Close(); Application.Current.Exit(); }
     }
