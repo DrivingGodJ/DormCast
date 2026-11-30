@@ -52,7 +52,7 @@ public sealed class NativeTimelineReceiver : IAsyncDisposable
     ClientWebSocket? _activeSocket;
     readonly SemaphoreSlim _sendLock = new(1);
     Task? _networkTask;
-    Task? _renderTask;
+    Thread? _renderThread;
 
     string? _outputDeviceId;
     int _hardwareCorrectionMs;
@@ -94,7 +94,13 @@ public sealed class NativeTimelineReceiver : IAsyncDisposable
     {
         if (_networkTask != null) return;
         _networkTask = Task.Run(NetworkLoopAsync);
-        _renderTask = Task.Factory.StartNew(RenderLoop, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+        _renderThread = new Thread(RenderLoop)
+        {
+            IsBackground = true,
+            Name = "DormCast.ReceiverRender",
+            Priority = ThreadPriority.AboveNormal
+        };
+        _renderThread.Start();
     }
 
     public void SetPaused(bool paused)
@@ -249,6 +255,7 @@ public sealed class NativeTimelineReceiver : IAsyncDisposable
 
                 Volatile.Write(ref _activeSocket, socket);
                 _clock.Clear();
+                _buffer.Clear();
                 Interlocked.Exchange(ref _receivedFrames, 0);
                 _locked = false;
 
@@ -473,10 +480,13 @@ public sealed class NativeTimelineReceiver : IAsyncDisposable
 
     void RenderLoop()
     {
-        while (!_stop.IsCancellationRequested)
+        var timerRequested = timeBeginPeriod(1) == 0;
+        try
         {
-            string? targetDeviceId;
-            lock (_stateGate) targetDeviceId = _outputDeviceId;
+            while (!_stop.IsCancellationRequested)
+            {
+                string? targetDeviceId;
+                lock (_stateGate) targetDeviceId = _outputDeviceId;
 
             try
             {
@@ -504,6 +514,7 @@ public sealed class NativeTimelineReceiver : IAsyncDisposable
                 try
                 {
                     client.Start();
+                    var lastDeviceCheck = Environment.TickCount64;
                     while (!_stop.IsCancellationRequested)
                     {
                         lock (_stateGate)
@@ -511,21 +522,27 @@ public sealed class NativeTimelineReceiver : IAsyncDisposable
                             if (_outputDeviceId != targetDeviceId && !string.IsNullOrWhiteSpace(_outputDeviceId) && _outputDeviceId != activeId)
                                 break;
                         }
-                        if (device.State != DeviceState.Active) break;
+                        var tick = Environment.TickCount64;
+                        if (tick - lastDeviceCheck >= 1000)
+                        {
+                            lastDeviceCheck = tick;
+                            if (device.State != DeviceState.Active) break;
+                        }
 
                         ready.WaitOne(10);
                         var padding = client.CurrentPadding;
                         var frames = client.BufferSize - padding;
                         if (frames <= 0) continue;
 
-                        var totalOutputMs = padding / 48.0 + streamLatencyMs + client.BufferSize / 96.0;
+                        var renderLatencyMs = padding / 48.0 + streamLatencyMs;
+                        var reportedOutputMs = streamLatencyMs + client.BufferSize / 96.0;
                         var serverNow = _clock.ServerNowMs(LocalMs);
                         var hw = Volatile.Read(ref _hardwareCorrectionMs);
                         double playoutTarget;
                         bool syncOn;
                         lock (_stateGate)
                         {
-                            _outputLatencyMs = totalOutputMs;
+                            _outputLatencyMs = reportedOutputMs;
                             playoutTarget = _playoutTargetMs;
                             syncOn = _syncEnabled;
                         }
@@ -549,7 +566,7 @@ public sealed class NativeTimelineReceiver : IAsyncDisposable
                         else
                         {
                             var effectiveTarget = syncOn ? playoutTarget : 120.0;
-                            var desired = (serverNow.Value + totalOutputMs + hw - _timelineStartMs - effectiveTarget) * 48.0;
+                            var desired = (serverNow.Value + renderLatencyMs + hw - _timelineStartMs - effectiveTarget) * 48.0;
                             if (!_locked)
                             {
                                 if (waitStartedAt == 0) waitStartedAt = Stopwatch.GetTimestamp();
@@ -630,6 +647,11 @@ public sealed class NativeTimelineReceiver : IAsyncDisposable
             }
 
             if (_stop.Token.WaitHandle.WaitOne(400)) break;
+            }
+        }
+        finally
+        {
+            if (timerRequested) timeEndPeriod(1);
         }
     }
 
@@ -640,10 +662,14 @@ public sealed class NativeTimelineReceiver : IAsyncDisposable
         var socket = Volatile.Read(ref _activeSocket);
         if (socket != null) { try { socket.Abort(); } catch { } }
         if (_networkTask != null) { try { await _networkTask.ConfigureAwait(false); } catch { } }
-        if (_renderTask != null) { try { await _renderTask.ConfigureAwait(false); } catch { } }
+        if (_renderThread != null && _renderThread.IsAlive)
+            await Task.Run(() => _renderThread.Join(2000)).ConfigureAwait(false);
         lock (_decodeGate) _decoder.Dispose();
         _http.Dispose();
         _sendLock.Dispose();
         _stop.Dispose();
     }
+
+    [DllImport("winmm.dll")] static extern uint timeBeginPeriod(uint period);
+    [DllImport("winmm.dll")] static extern uint timeEndPeriod(uint period);
 }

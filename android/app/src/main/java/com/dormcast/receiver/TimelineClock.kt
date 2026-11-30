@@ -7,6 +7,7 @@ data class ClockSample(val atMs: Double, val rttMs: Double, val offsetMs: Double
 class TimelineClock {
     private val gate = Any()
     private val samples = ArrayList<ClockSample>(24)
+    private var lastGoodOffset: Double? = null
 
     val sampleCount: Int
         get() = synchronized(gate) { samples.size }
@@ -16,6 +17,7 @@ class TimelineClock {
 
     val ready: Boolean
         get() = synchronized(gate) {
+            if (lastGoodOffset != null) return@synchronized true
             samples.size >= 3 && (samples.minByOrNull { it.rttMs }?.rttMs ?: Double.MAX_VALUE) <= 100.0
         }
 
@@ -29,16 +31,29 @@ class TimelineClock {
             samples.add(ClockSample(t3, max(0.0, rtt), offset))
             samples.removeAll { t3 - it.atMs > 30000.0 }
             while (samples.size > 24) samples.removeAt(0)
+            if (samples.size >= 3) {
+                val min = samples.minByOrNull { it.rttMs }
+                if (min != null && min.rttMs <= 100.0) {
+                    lastGoodOffset = min.offsetMs
+                }
+            }
         }
         return true
     }
 
-    fun clear() = synchronized(gate) { samples.clear() }
+    fun clear() = synchronized(gate) {
+        samples.clear()
+        lastGoodOffset = null
+    }
 
     fun serverNowMs(localNowMs: Double): Double? = synchronized(gate) {
-        if (samples.size < 3) return@synchronized null
-        val min = samples.minByOrNull { it.rttMs } ?: return@synchronized null
-        if (min.rttMs > 100.0) return@synchronized null
-        localNowMs + min.offsetMs
+        if (samples.size >= 3) {
+            val min = samples.minByOrNull { it.rttMs }
+            if (min != null && min.rttMs <= 100.0) {
+                lastGoodOffset = min.offsetMs
+                return@synchronized localNowMs + min.offsetMs
+            }
+        }
+        lastGoodOffset?.let { localNowMs + it }
     }
 }

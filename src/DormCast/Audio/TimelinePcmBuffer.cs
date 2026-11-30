@@ -18,6 +18,14 @@ public sealed class TimelinePcmBuffer(int capacityFrames = 48000 * 4)
             }
         }
     }
+    public void Clear()
+    {
+        lock (_gate)
+        {
+            Array.Clear(_samples);
+            Array.Fill(_tags, long.MinValue);
+        }
+    }
     public double Read(double position, double step, Span<float> target)
     {
         lock (_gate)

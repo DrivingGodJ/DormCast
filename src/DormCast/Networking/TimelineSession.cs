@@ -19,7 +19,9 @@ public sealed class TimelineSession(WebSocket socket, BroadcastServer server) : 
     { FullMode = BoundedChannelFullMode.Wait, SingleReader = true, SingleWriter = false });
     readonly Channel<EncodedFrame> _audioOutgoing = Channel.CreateBounded<EncodedFrame>(new BoundedChannelOptions(64)
     { FullMode = BoundedChannelFullMode.DropOldest, SingleReader = true, SingleWriter = false });
+    readonly SemaphoreSlim _signal = new(0);
     readonly CancellationTokenSource _stop = new();
+    int _signalPending;
     JsonElement? _metrics;
     bool _authenticated;
     double? _baseLatency;
@@ -47,25 +49,37 @@ public sealed class TimelineSession(WebSocket socket, BroadcastServer server) : 
         droppedFrames = Interlocked.Read(ref _droppedFrames)
     };
 
+    void WakeWriter()
+    {
+        if (Interlocked.Exchange(ref _signalPending, 1) != 0) return;
+        try { _signal.Release(); } catch (ObjectDisposedException) { }
+    }
+
     void SendControl(object value)
     {
-        if (!_controlOutgoing.Writer.TryWrite(value))
+        if (_controlOutgoing.Writer.TryWrite(value))
         {
-            try { _stop.Cancel(); } catch (ObjectDisposedException) { }
+            WakeWriter();
+            return;
         }
+        try { _stop.Cancel(); } catch (ObjectDisposedException) { }
     }
 
     public void PushHostState()
     {
         if (!_authenticated) return;
-        _controlOutgoing.Writer.TryWrite(new { type = "host-state", nowPlaying = server.NowPlaying, hostControl = server.HostControl });
+        if (_controlOutgoing.Writer.TryWrite(new { type = "host-state", nowPlaying = server.NowPlaying, hostControl = server.HostControl }))
+            WakeWriter();
     }
 
     public void Enqueue(EncodedFrame frame)
     {
         if (!Connected) return;
         // Signal writer via control drop counter if BoundedChannel drops oldest
-        if (!_audioOutgoing.Writer.TryWrite(frame)) Interlocked.Increment(ref _droppedFrames);
+        if (_audioOutgoing.Writer.TryWrite(frame))
+            WakeWriter();
+        else
+            Interlocked.Increment(ref _droppedFrames);
     }
 
     public Task EndAsync()
@@ -73,6 +87,7 @@ public sealed class TimelineSession(WebSocket socket, BroadcastServer server) : 
         SendControl(new { type = "ended", message = "主机已停止广播" });
         _controlOutgoing.Writer.TryComplete();
         _audioOutgoing.Writer.TryComplete();
+        WakeWriter();
         return Task.CompletedTask;
     }
 
@@ -162,9 +177,15 @@ public sealed class TimelineSession(WebSocket socket, BroadcastServer server) : 
             _controlOutgoing.Writer.TryComplete();
             _audioOutgoing.Writer.TryComplete();
             if (heartbeat != null) try { await heartbeat.ConfigureAwait(false); } catch (OperationCanceledException) { }
-            if (writer != null) try { await writer.ConfigureAwait(false); } catch (Exception ex) when (ex is OperationCanceledException or WebSocketException) { }
+            if (writer != null)
+            {
+                try { await writer.ConfigureAwait(false); }
+                catch (Exception ex) when (ex is OperationCanceledException or WebSocketException or IOException) { }
+                catch (Exception ex) { AppLog.Write("Timeline writer failed", ex); }
+            }
             socket.Abort();
             socket.Dispose();
+            _signal.Dispose();
             _stop.Dispose();
         }
     }
@@ -230,20 +251,21 @@ public sealed class TimelineSession(WebSocket socket, BroadcastServer server) : 
             var audioReader = _audioOutgoing.Reader;
             while (!ct.IsCancellationRequested)
             {
+                Interlocked.Exchange(ref _signalPending, 0);
                 while (ctrlReader.TryRead(out var msg))
                     await SendControlMessageAsync(msg, ct).ConfigureAwait(false);
 
-                if (audioReader.TryRead(out var frame))
+                while (audioReader.TryRead(out var frame))
                 {
                     await SendAudioFrameAsync(frame, packetBuffer, ct).ConfigureAwait(false);
-                    continue;
+                    while (ctrlReader.TryRead(out var urgentCtrl))
+                        await SendControlMessageAsync(urgentCtrl, ct).ConfigureAwait(false);
                 }
 
                 if (ctrlReader.Completion.IsCompleted && audioReader.Completion.IsCompleted) break;
+                if (Volatile.Read(ref _signalPending) != 0) continue;
 
-                var ctrlWait = ctrlReader.WaitToReadAsync(ct).AsTask();
-                var audioWait = audioReader.WaitToReadAsync(ct).AsTask();
-                await Task.WhenAny(ctrlWait, audioWait).ConfigureAwait(false);
+                await _signal.WaitAsync(ct).ConfigureAwait(false);
             }
 
             while (ctrlReader.TryRead(out var tail))

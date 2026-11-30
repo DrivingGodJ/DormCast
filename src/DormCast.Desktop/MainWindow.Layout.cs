@@ -173,8 +173,8 @@ public sealed partial class MainWindow
         Cell(downloadButtons, _downloadApk, 0);
         Cell(downloadButtons, _downloadExe, 1);
         var downloadLinks = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 12, HorizontalAlignment = HorizontalAlignment.Center };
-        downloadLinks.Children.Add(WebLink("安卓 APK 直链", "https://github.com/DrivingGodJ/DormCast/releases/download/v0.8.1/DormCast-Receiver-0.8.0.apk"));
-        downloadLinks.Children.Add(WebLink("Windows EXE 直链", "https://github.com/DrivingGodJ/DormCast/releases/download/v0.8.1/DormCast-0.8.1-Setup-x64.exe"));
+        downloadLinks.Children.Add(WebLink("安卓 APK 直链", "https://github.com/DrivingGodJ/DormCast/releases/download/v0.8.2/DormCast-Receiver-0.8.2.apk"));
+        downloadLinks.Children.Add(WebLink("Windows EXE 直链", "https://github.com/DrivingGodJ/DormCast/releases/download/v0.8.2/DormCast-0.8.2-Setup-x64.exe"));
         downloadLinks.Children.Add(WebLink("全部版本", "https://github.com/DrivingGodJ/DormCast/releases/latest"));
         var clientCard = Card(Stack(Label("推荐下载专用客户端", 15), _clientTip, downloadButtons, downloadLinks));
 

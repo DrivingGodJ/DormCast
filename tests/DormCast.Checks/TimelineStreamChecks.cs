@@ -24,8 +24,16 @@ static class TimelineStreamChecks
         Check(clock.Ready && Math.Abs(clock.Best!.OffsetMs - 500) < 0.001 && Math.Abs(clock.Best.RttMs - 20) < 0.001,
             "timeline clock computes offset and RTT from four timestamps");
         clock.Observe(1400, 1950, 1960, 1490);
-        Check(Math.Abs(clock.Best.OffsetMs - 500) < 0.001, "timeline clock keeps minimum-RTT estimate against slow queued probes");
+        Check(Math.Abs(clock.Best!.OffsetMs - 500) < 0.001, "timeline clock keeps minimum-RTT estimate against slow queued probes");
         Check(!clock.Observe(2000, 2100, 2200, 1900), "timeline clock rejects inverted probe timestamps");
+
+        // Transient Wi-Fi RTT spikes >100ms coast on last valid offset without dropping lock
+        for (var i = 0; i < 3; i++)
+            Check(clock.Observe(40000 + i * 200, 40575 + i * 200, 40575 + i * 200, 40150 + i * 200), "timeline clock accepts high-RTT probe");
+        Check(clock.Ready && clock.ServerNowMs(45000) is { } coasted && Math.Abs(coasted - 45500) < 0.001,
+            "timeline clock coasts on last valid offset during >100ms RTT spikes");
+        clock.Clear();
+        Check(!clock.Ready && clock.ServerNowMs(45000) == null, "timeline clock Clear resets samples and coasting state");
 
         // 2. ComputePlaybackStep proportional rate pull & snap threshold
         var slowPull = TimelineClock.ComputePlaybackStep(10000, 10240, out var snap1);
@@ -180,6 +188,42 @@ static class TimelineStreamChecks
                 await ws.SendAsync(JsonSerializer.SerializeToUtf8Bytes(new { type = "control", action = "play" }), WebSocketMessageType.Text, true, deadline.Token);
             }
         }
+
+        // Sustained streaming regression: receive >= 30 consecutive 20ms binary Opus frames (~600ms)
+        // with no intermittent disconnects, verify continuous monotonic timestamps, then ping/pong again.
+        var sustainedFrames = 0;
+        uint? prevRtpTs = null;
+        while (sustainedFrames < 30)
+        {
+            var (msgType, len) = await RecvAsync();
+            if (msgType == WebSocketMessageType.Close)
+                throw new Exception($"/stream closed prematurely after {sustainedFrames} sustained frames");
+            if (msgType != WebSocketMessageType.Binary) continue;
+            Check(len > 8, $"sustained binary frame #{sustainedFrames} includes payload");
+            var ts = BinaryPrimitives.ReadUInt32LittleEndian(rxBuf.AsSpan(0, 4));
+            var duration = BinaryPrimitives.ReadUInt32LittleEndian(rxBuf.AsSpan(4, 4));
+            Check(duration == 960, $"sustained frame #{sustainedFrames} has 960-sample duration");
+            if (prevRtpTs.HasValue)
+                Check(ts == unchecked(prevRtpTs.Value + 960), $"sustained frame #{sustainedFrames} rtpTimestamp increments by 960 ({prevRtpTs.Value} -> {ts})");
+            prevRtpTs = ts;
+            var decoded = decoder.Decode(rxBuf.AsSpan(8, len - 8), pcmScratch, 1920, false);
+            Check(decoded == 960, $"sustained frame #{sustainedFrames} decodes cleanly");
+            sustainedFrames++;
+        }
+        Console.WriteLine($"PASS sustained /stream delivered {sustainedFrames} uninterrupted consecutive frames");
+
+        await ws.SendAsync(JsonSerializer.SerializeToUtf8Bytes(new { type = "ping", clientMs = 5678.0 }), WebSocketMessageType.Text, true, deadline.Token);
+        var gotFollowUpPong = false;
+        while (!gotFollowUpPong)
+        {
+            var (msgType, len) = await RecvAsync();
+            if (msgType != WebSocketMessageType.Text) continue;
+            using var doc = JsonDocument.Parse(rxBuf.AsMemory(0, len));
+            var root = doc.RootElement;
+            if (root.GetProperty("type").GetString() == "pong" && Math.Abs(root.GetProperty("clientMs").GetDouble() - 5678.0) < 0.001)
+                gotFollowUpPong = true;
+        }
+        Check(gotFollowUpPong, "/stream control channel remains responsive after sustained audio streaming");
 
         await Task.Delay(120, deadline.Token);
         var clients = host.Clients.Select(c => JsonSerializer.SerializeToElement(c)).ToArray();

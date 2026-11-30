@@ -7,6 +7,7 @@ public sealed class TimelineClock
 
     readonly object _gate = new();
     readonly List<Sample> _samples = [];
+    double? _lastGoodOffset;
 
     public Sample? Best
     {
@@ -30,6 +31,7 @@ public sealed class TimelineClock
         {
             lock (_gate)
             {
+                if (_lastGoodOffset.HasValue) return true;
                 if (_samples.Count < 3) return false;
                 Sample? best = null;
                 foreach (var s in _samples)
@@ -52,25 +54,43 @@ public sealed class TimelineClock
             _samples.RemoveAll(s => t3 - s.AtMs > 30000);
             if (_samples.Count > 24)
                 _samples.RemoveRange(0, _samples.Count - 24);
+            if (_samples.Count >= 3)
+            {
+                Sample? best = null;
+                foreach (var s in _samples)
+                    if (best == null || s.RttMs < best.RttMs) best = s;
+                if (best is { RttMs: <= 100 })
+                    _lastGoodOffset = best.OffsetMs;
+            }
         }
         return true;
     }
 
     public void Clear()
     {
-        lock (_gate) _samples.Clear();
+        lock (_gate)
+        {
+            _samples.Clear();
+            _lastGoodOffset = null;
+        }
     }
 
     public double? ServerNowMs(double localNowMs)
     {
         lock (_gate)
         {
-            if (_samples.Count < 3) return null;
-            Sample? best = null;
-            foreach (var s in _samples)
-                if (best == null || s.RttMs < best.RttMs) best = s;
-            if (best == null || best.RttMs > 100) return null;
-            return localNowMs + best.OffsetMs;
+            if (_samples.Count >= 3)
+            {
+                Sample? best = null;
+                foreach (var s in _samples)
+                    if (best == null || s.RttMs < best.RttMs) best = s;
+                if (best is { RttMs: <= 100 })
+                {
+                    _lastGoodOffset = best.OffsetMs;
+                    return localNowMs + best.OffsetMs;
+                }
+            }
+            return _lastGoodOffset is { } last ? localNowMs + last : null;
         }
     }
 
