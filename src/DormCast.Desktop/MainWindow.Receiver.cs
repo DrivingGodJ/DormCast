@@ -6,6 +6,7 @@ using DormCast.Receiving;
 using Microsoft.UI.Text;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Windows.Media;
 
 namespace DormCast.Desktop;
 
@@ -13,6 +14,7 @@ public sealed partial class MainWindow
 {
     NativeTimelineReceiver? _receiver;
     LanHostDiscovery? _lanDiscovery;
+    ReceiverMediaSession? _mediaSession;
     readonly List<Button> _rxJoinButtons = new();
     string _activePage = "broadcast";
     bool _rxUpdatingControls, _rxVolumeDragging;
@@ -21,6 +23,8 @@ public sealed partial class MainWindow
 
     void InitializeReceiverUi()
     {
+        _mediaSession = new ReceiverMediaSession(DispatcherQueue, OnSmtcButtonPressed);
+
         _rxRefreshLanBtn.Click += (_, _) =>
         {
             if (_host.Running || _busy) return;
@@ -66,6 +70,40 @@ public sealed partial class MainWindow
             _rxVolumeText.Text = $"{pct:0}%";
             _ = _receiver.SendControlAsync("volume", level: (float)(pct / 100.0));
         };
+    }
+
+    async void OnSmtcButtonPressed(SystemMediaTransportControlsButton button)
+    {
+        var rx = _receiver;
+        if (rx == null || _exiting) return;
+        try
+        {
+            var snap = rx.Snapshot();
+            var remoteActive = snap.Connected && snap.HostControl.Enabled;
+            switch (button)
+            {
+                case SystemMediaTransportControlsButton.Play:
+                    if (snap.Paused) rx.SetPaused(false);
+                    if (remoteActive && !snap.NowPlaying.Playing)
+                        await rx.SendControlAsync("play");
+                    await TickReceiverAsync();
+                    break;
+                case SystemMediaTransportControlsButton.Pause:
+                    if (remoteActive && snap.NowPlaying.Playing)
+                        await rx.SendControlAsync("pause");
+                    else
+                        rx.SetPaused(true);
+                    await TickReceiverAsync();
+                    break;
+                case SystemMediaTransportControlsButton.Next:
+                    if (remoteActive) await rx.SendControlAsync("next");
+                    break;
+                case SystemMediaTransportControlsButton.Previous:
+                    if (remoteActive) await rx.SendControlAsync("previous");
+                    break;
+            }
+        }
+        catch (Exception ex) { AppLog.Write("SMTC button action failed", ex); }
     }
 
     void SelectNavPage(string tag)
@@ -143,6 +181,7 @@ public sealed partial class MainWindow
         var old = _receiver;
         _receiver = null;
         _rxCoverRevision = null;
+        _mediaSession?.Clear();
         if (old != null) await old.DisposeAsync();
         ResetReceiverPlaybackUi();
         UpdateModeLockState();
@@ -202,8 +241,9 @@ public sealed partial class MainWindow
         var rx = _receiver;
         if (rx == null || _exiting) return;
         var snap = rx.Snapshot();
+        var displayTitle = string.IsNullOrWhiteSpace(snap.NowPlaying.Title) ? snap.RoomName : snap.NowPlaying.Title;
         SetText(_rxState, snap.State);
-        SetText(_rxSong, string.IsNullOrWhiteSpace(snap.NowPlaying.Title) ? snap.RoomName : snap.NowPlaying.Title);
+        SetText(_rxSong, displayTitle);
         SetText(_rxArtist, snap.NowPlaying.Artist);
         SetText(_rxAlbum, snap.NowPlaying.Album);
         SetText(_rxSyncDetail, snap.Detail);
@@ -219,6 +259,9 @@ public sealed partial class MainWindow
         var volActive = remoteActive && snap.HostControl.Volume.Available;
         _rxMuteBtn.IsEnabled = _rxVolumeSlider.IsEnabled = volActive;
         _rxMuteBtn.Content = snap.HostControl.Volume.Muted ? "取消静音" : "静音";
+
+        var smtcPlaying = snap.Connected && !snap.Paused && (!snap.NowPlaying.HasSession || snap.NowPlaying.Playing);
+        _mediaSession?.Update(displayTitle, snap.NowPlaying.Artist, snap.NowPlaying.Album, smtcPlaying, remoteActive);
 
         if (volActive)
         {
@@ -241,18 +284,29 @@ public sealed partial class MainWindow
             {
                 _rxCover.Source = null;
                 _rxCoverFallback.Visibility = Visibility.Visible;
+                if (_mediaSession != null) await _mediaSession.UpdateThumbnailAsync(null, null);
             }
             else
             {
-                var bytes = await rx.FetchCoverAsync(_rxCoverRevision, _exitCancel.Token);
-                if (bytes != null && _receiver == rx && _rxCoverRevision == snap.NowPlaying.CoverRevision)
+                var revision = _rxCoverRevision;
+                var bytes = await rx.FetchCoverAsync(revision, _exitCancel.Token);
+                if (_receiver == rx && _rxCoverRevision == revision)
                 {
-                    try
+                    if (_mediaSession != null) await _mediaSession.UpdateThumbnailAsync(revision, bytes);
+                    if (bytes != null)
                     {
-                        _rxCover.Source = await DecodeAsync(bytes, 320);
-                        _rxCoverFallback.Visibility = Visibility.Collapsed;
+                        try
+                        {
+                            _rxCover.Source = await DecodeAsync(bytes, 320);
+                            _rxCoverFallback.Visibility = Visibility.Collapsed;
+                        }
+                        catch { _rxCover.Source = null; _rxCoverFallback.Visibility = Visibility.Visible; }
                     }
-                    catch { _rxCover.Source = null; _rxCoverFallback.Visibility = Visibility.Visible; }
+                    else
+                    {
+                        _rxCover.Source = null;
+                        _rxCoverFallback.Visibility = Visibility.Visible;
+                    }
                 }
             }
         }
@@ -262,6 +316,8 @@ public sealed partial class MainWindow
     {
         _lanDiscovery?.Dispose();
         _lanDiscovery = null;
+        _mediaSession?.Dispose();
+        _mediaSession = null;
         var rx = _receiver;
         _receiver = null;
         if (rx != null) await rx.DisposeAsync();
