@@ -33,7 +33,7 @@ data class PlayerUiState(
     val roomName: String = "宿舍之音",
     val hostLabel: String = "",
     val statusTitle: String = "未连接",
-    val statusDetail: String = "请选择广播房间并连接。",
+    val statusDetail: String = "请选择广播房间",
     val connected: Boolean = false,
     val locked: Boolean = false,
     val paused: Boolean = false,
@@ -43,8 +43,8 @@ data class PlayerUiState(
     val outputLatencyMs: Double = 0.0,
     val alignmentErrorMs: Double? = null,
     val hardwareOffsetMs: Int = 0,
-    val songTitle: String = "正在等待主机播放",
-    val songArtist: String = "原生时间轴引擎 · 48kHz 立体声",
+    val songTitle: String = "等待播放",
+    val songArtist: String = "48kHz 立体声",
     val songAlbum: String = "",
     val hostPlaying: Boolean = false,
     val hostHasSession: Boolean = false,
@@ -86,6 +86,7 @@ class NativeTimelinePlayer(
     private val timelineStartMs = AtomicInteger(40)
     private val hwOffsetMs = AtomicInteger(prefs.getInt("hw_offset_ms", 0).coerceIn(0, 1000))
 
+    @Volatile private var coverToken: String? = token.takeIf { it.isNotBlank() }
     @Volatile private var activeSocket: WebSocket? = null
     @Volatile private var targetMs = 250.0
     @Volatile private var playoutTargetMs = 250.0
@@ -96,7 +97,7 @@ class NativeTimelinePlayer(
         roomName = room.name,
         hostLabel = "${room.host}:${room.port}",
         statusTitle = "正在连接",
-        statusDetail = "正在连接 ws://${room.host}:${room.port}/stream …",
+        statusDetail = "${room.host}:${room.port}",
         hardwareOffsetMs = hwOffsetMs.get()
     )
 
@@ -121,8 +122,8 @@ class NativeTimelinePlayer(
                 copy(
                     paused = true,
                     locked = false,
-                    statusTitle = if (this@NativeTimelinePlayer.connected.get()) "本机已暂停" else statusTitle,
-                    statusDetail = "点击播放后将重新对齐时间轴并恢复出声。"
+                    statusTitle = if (this@NativeTimelinePlayer.connected.get()) "已暂停" else statusTitle,
+                    statusDetail = "点击继续恢复收听"
                 )
             }
             sendSyncReport(false)
@@ -130,8 +131,8 @@ class NativeTimelinePlayer(
             updateState {
                 copy(
                     paused = false,
-                    statusTitle = if (this@NativeTimelinePlayer.connected.get()) "正在同步对齐" else statusTitle,
-                    statusDetail = "正在重新对准统一时间线…"
+                    statusTitle = if (this@NativeTimelinePlayer.connected.get()) "同步中" else statusTitle,
+                    statusDetail = "正在对齐时间轴…"
                 )
             }
         }
@@ -148,7 +149,7 @@ class NativeTimelinePlayer(
     fun reconnectNow() {
         ended.set(false)
         activeSocket?.cancel()
-        updateState { copy(statusTitle = "正在重新连接", statusDetail = "正在重连局域网主机…") }
+        updateState { copy(statusTitle = "正在重连", statusDetail = "${room.host}:${room.port}") }
     }
 
     fun sendControl(action: String, level: Float? = null, delta: Float? = null, muted: Boolean? = null) {
@@ -230,8 +231,8 @@ class NativeTimelinePlayer(
                             copy(
                                 connected = false,
                                 locked = false,
-                                statusTitle = "加入链接已失效",
-                                statusDetail = "请返回重新扫码配对。"
+                                statusTitle = "连接被拒绝",
+                                statusDetail = "请返回重新选择房间或扫码"
                             )
                         }
                     }
@@ -252,8 +253,8 @@ class NativeTimelinePlayer(
                             copy(
                                 connected = false,
                                 locked = false,
-                                statusTitle = "连接中断，正在重连",
-                                statusDetail = "请确认手机与主机在同一 Wi-Fi / 局域网。"
+                                statusTitle = "连接中断，重连中",
+                                statusDetail = "请确认与主机在同一局域网"
                             )
                         }
                     }
@@ -313,10 +314,9 @@ class NativeTimelinePlayer(
         when (msg.optString("type")) {
             "welcome" -> {
                 connected.set(true)
+                val ct = msg.optString("coverToken", "").takeIf { it.isNotBlank() }
+                if (ct != null) coverToken = ct
                 val name = msg.optString("name", room.name)
-                if (name.isNotBlank() && name != room.name) {
-                    RoomStore.updateName(context, room.id, name)
-                }
                 syncEnabled.set(msg.optBoolean("syncEnabled", true))
                 targetMs = msg.optDouble("syncTargetMs", 250.0)
                 playoutTargetMs = msg.optDouble("playoutTargetMs", targetMs)
@@ -330,8 +330,8 @@ class NativeTimelinePlayer(
                         connected = true,
                         syncEnabled = this@NativeTimelinePlayer.syncEnabled.get(),
                         targetMs = this@NativeTimelinePlayer.targetMs,
-                        statusTitle = if (this@NativeTimelinePlayer.paused.get()) "本机已暂停" else "正在同步对齐",
-                        statusDetail = if (this@NativeTimelinePlayer.paused.get()) "点击播放后将重新对齐时间轴。" else "已连入 /stream，正在校时并缓冲音频…"
+                        statusTitle = if (this@NativeTimelinePlayer.paused.get()) "已暂停" else "同步中",
+                        statusDetail = if (this@NativeTimelinePlayer.paused.get()) "点击继续恢复收听" else "正在校时与缓冲…"
                     )
                 }
             }
@@ -367,7 +367,7 @@ class NativeTimelinePlayer(
                         connected = false,
                         locked = false,
                         statusTitle = "广播已结束",
-                        statusDetail = msg.optString("message", "主机已停止广播。")
+                        statusDetail = msg.optString("message", "主机已停止广播")
                     )
                 }
             }
@@ -386,8 +386,8 @@ class NativeTimelinePlayer(
             val rawTitle = np.optString("title", np.optString("Title", ""))
             val rawArtist = np.optString("artist", np.optString("Artist", ""))
             val rawAlbum = np.optString("album", np.optString("Album", ""))
-            nextTitle = if (rawTitle.isNotBlank()) rawTitle else "正在广播系统声音"
-            nextArtist = if (rawArtist.isNotBlank()) rawArtist else "等待主机媒体信息"
+            nextTitle = if (rawTitle.isNotBlank()) rawTitle else "系统声音"
+            nextArtist = if (rawArtist.isNotBlank()) rawArtist else "等待媒体信息"
             nextAlbum = rawAlbum
             nextPlaying = np.optBoolean("playing", np.optBoolean("Playing", false))
             nextHasSession = np.optBoolean("hasSession", np.optBoolean("HasSession", false))
@@ -433,10 +433,13 @@ class NativeTimelinePlayer(
     private fun fetchCoverAsync(revision: String) {
         Thread {
             runCatching {
-                val req = Request.Builder()
+                val builder = Request.Builder()
                     .url("http://${room.host}:${room.port}/cover/$revision")
-                    .header("Authorization", "Bearer $token")
-                    .build()
+                val auth = coverToken ?: token.takeIf { it.isNotBlank() }
+                if (auth != null) {
+                    builder.header("Authorization", "Bearer $auth")
+                }
+                val req = builder.build()
                 httpClient.newCall(req).execute().use { resp ->
                     if (!resp.isSuccessful) return@use
                     val bytes = resp.body?.bytes() ?: return@use
@@ -551,8 +554,8 @@ class NativeTimelinePlayer(
                                     locked = false,
                                     outputLatencyMs = estimatedLatMs,
                                     alignmentErrorMs = null,
-                                    statusTitle = "正在同步对齐",
-                                    statusDetail = if (serverNow == null) "正在同步主机单调时钟…" else "正在填充目标时间线缓冲…"
+                                    statusTitle = "同步中",
+                                    statusDetail = if (serverNow == null) "正在校时…" else "正在缓冲…"
                                 )
                             }
                         }
@@ -572,8 +575,8 @@ class NativeTimelinePlayer(
                                         copy(
                                             locked = false,
                                             outputLatencyMs = estimatedLatMs,
-                                            statusTitle = "正在同步对齐",
-                                            statusDetail = "等待对齐目标时间线（${effectiveTarget.roundToLong()} ms）后再出声…"
+                                            statusTitle = "同步中",
+                                            statusDetail = "对齐目标延迟 ${effectiveTarget.roundToLong()} ms…"
                                         )
                                     }
                                 }
@@ -593,8 +596,8 @@ class NativeTimelinePlayer(
                                         locked = true,
                                         outputLatencyMs = estimatedLatMs,
                                         alignmentErrorMs = 0.0,
-                                        statusTitle = "正在收听（原生时间轴）",
-                                        statusDetail = "已锁定时钟时间线，息屏与后台稳定保活中。"
+                                        statusTitle = "已同步收听",
+                                        statusDetail = "已锁定同步 · 后台保活中"
                                     )
                                 }
                             }
@@ -623,8 +626,8 @@ class NativeTimelinePlayer(
                                         locked = true,
                                         outputLatencyMs = estimatedLatMs,
                                         alignmentErrorMs = errMs,
-                                        statusTitle = "正在收听（原生时间轴）",
-                                        statusDetail = String.format("已锁定同步 · 实时偏差 %+.1f ms · 目标 %.0f ms", errMs, effectiveTarget)
+                                        statusTitle = "已同步收听",
+                                        statusDetail = String.format("已同步 · 偏差 %+.1f ms · 目标 %.0f ms", errMs, effectiveTarget)
                                     )
                                 }
                             }

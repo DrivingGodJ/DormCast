@@ -10,6 +10,7 @@ import java.util.concurrent.ConcurrentHashMap
 
 data class DiscoveredHost(
     val serviceName: String,
+    val displayName: String,
     val hostAddress: String,
     val port: Int
 )
@@ -48,7 +49,12 @@ class LanDiscovery(
                         @Suppress("DEPRECATION")
                         val addr = resolved.host?.hostAddress ?: return
                         if (resolved.port <= 0) return
-                        hosts[name] = DiscoveredHost(name, addr, resolved.port)
+                        val displayName = resolved.attributes["name"]
+                            ?.toString(Charsets.UTF_8)
+                            ?.trim()
+                            ?.takeIf { it.isNotEmpty() }
+                            ?: name
+                        hosts[name] = DiscoveredHost(name, displayName, addr, resolved.port)
                         publish()
                     }
                 })

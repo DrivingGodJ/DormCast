@@ -11,8 +11,8 @@ android {
         applicationId = "com.dormcast.receiver"
         minSdk = 26
         targetSdk = 35
-        versionCode = 83
-        versionName = "0.8.3"
+        versionCode = 90
+        versionName = "0.9.0"
     }
 
     buildTypes {

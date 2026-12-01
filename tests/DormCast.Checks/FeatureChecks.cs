@@ -72,11 +72,26 @@ static class FeatureChecks
     static async Task UpdateChecks()
     {
         var payload = Encoding.UTF8.GetBytes("verified update fixture, never executed"); var digest = Convert.ToHexString(SHA256.HashData(payload)).ToLowerInvariant();
-        string Release(string url = "https://github.com/DrivingGodJ/DormCast/releases/download/v0.5.0/DormCast-0.5.0-Setup-x64.exe", bool prerelease = false) => JsonSerializer.Serialize(new { draft = false, prerelease, tag_name = "v0.5.0", body = "Fixture", assets = new[] { new { name = "DormCast-0.5.0-Setup-x64.exe", size = payload.Length, browser_download_url = url, digest = "sha256:" + digest } } });
+        string Release(string url = "https://github.com/DrivingGodJ/DormCast/releases/download/v0.5.0/DormCast-0.5.0-Setup-x64.exe", bool prerelease = false, string body = "Fixture", string? importance = null)
+        {
+            var assets = new[] { new { name = "DormCast-0.5.0-Setup-x64.exe", size = payload.Length, browser_download_url = url, digest = "sha256:" + digest } };
+            return importance == null
+                ? JsonSerializer.Serialize(new { draft = false, prerelease, tag_name = "v0.5.0", body, assets })
+                : JsonSerializer.Serialize(new { draft = false, prerelease, tag_name = "v0.5.0", importance, body, assets });
+        }
         var update = GitHubReleaseClient.Parse(Encoding.UTF8.GetBytes(Release()), new Version(0, 4, 0))!;
         Check(update.Version == new Version(0, 5, 0) && GitHubReleaseClient.Parse(Encoding.UTF8.GetBytes(Release()), new Version(0, 5, 0)) == null, "release comparison handles newer and current versions numerically");
+        Check(update.Importance == UpdateImportance.Normal && !update.IsImportant, "release defaults to Normal importance when unmarked");
+        var impField = GitHubReleaseClient.Parse(Encoding.UTF8.GetBytes(Release(importance: "important")), new Version(0, 4, 0))!;
+        var normField = GitHubReleaseClient.Parse(Encoding.UTF8.GetBytes(Release(body: "[重要更新] overridden", importance: "normal")), new Version(0, 4, 0))!;
+        var impComment = GitHubReleaseClient.Parse(Encoding.UTF8.GetBytes(Release(body: "Fixes\n<!-- dormcast-importance:important -->")), new Version(0, 4, 0))!;
+        var impBracket = GitHubReleaseClient.Parse(Encoding.UTF8.GetBytes(Release(body: "[重要更新] 关键修复")), new Version(0, 4, 0))!;
+        var impCnBracket = GitHubReleaseClient.Parse(Encoding.UTF8.GetBytes(Release(body: "【重要更新】安全修复")), new Version(0, 4, 0))!;
+        Check(impField.Importance == UpdateImportance.Important && impField.IsImportant, "JSON importance=important classifies as Important");
+        Check(normField.Importance == UpdateImportance.Normal && !normField.IsImportant, "JSON importance=normal classifies as Normal");
+        Check(impComment.IsImportant && impBracket.IsImportant && impCnBracket.IsImportant, "Release body markers classify as Important");
         var appVer = DormCast.Hosting.BroadcastHost.AppVersion;
-        Check(appVer.Revision == -1 && appVer >= new Version(0, 8, 3), $"assembly AppVersion is normalized 3-part version ({appVer})");
+        Check(appVer.Revision == -1 && appVer >= new Version(0, 9, 0), $"assembly AppVersion is normalized 3-part version ({appVer})");
         var selfRelease = JsonSerializer.Serialize(new { draft = false, prerelease = false, tag_name = $"v{appVer}", body = "Self", assets = new[] { new { name = $"DormCast-{appVer}-Setup-x64.exe", size = payload.Length, browser_download_url = $"https://github.com/DrivingGodJ/DormCast/releases/download/v{appVer}/DormCast-{appVer}-Setup-x64.exe", digest = "sha256:" + digest } } });
         Check(GitHubReleaseClient.Parse(Encoding.UTF8.GetBytes(selfRelease), appVer) == null, "current release does not prompt to update to itself");
         Check(GitHubReleaseClient.Parse(Encoding.UTF8.GetBytes(Release(prerelease: true)), new Version(0, 4, 0)) == null, "automatic updater ignores prereleases");

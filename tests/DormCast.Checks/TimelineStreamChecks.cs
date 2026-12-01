@@ -53,11 +53,20 @@ static class TimelineStreamChecks
         Check(Math.Abs(outSamples[0] - 0.5f) < 0.001f && Math.Abs(outSamples[1] + 0.5f) < 0.001f,
             "TimelinePcmBuffer reads linearly interpolated stereo samples");
 
-        // 4. ReceiverRoomStore URL parsing
+        // 4. ReceiverRoomStore URL parsing & zero-auth direct rooms
         var tok = new string('b', 64);
         var parsedRoom = ReceiverRoomStore.ParseJoinUrl($"http://192.168.1.50:8080/#join={tok}");
         Check(parsedRoom != null && parsedRoom.Host == "192.168.1.50" && parsedRoom.Port == 8080 && parsedRoom.Token == tok,
             "ReceiverRoomStore parses valid join URL and normalizes token");
+        var bareHttpRoom = ReceiverRoomStore.ParseJoinUrl("http://192.168.1.50:8080");
+        var bareHostPortRoom = ReceiverRoomStore.ParseJoinUrl("192.168.1.50:8080");
+        var directRoom = SavedReceiverRoom.Direct("宿舍 402", "192.168.1.50", 8080);
+        Check(bareHttpRoom != null && bareHttpRoom.Host == "192.168.1.50" && bareHttpRoom.Port == 8080 && bareHttpRoom.Token == "",
+            "ReceiverRoomStore parses bare http://host:port with empty token");
+        Check(bareHostPortRoom != null && bareHostPortRoom.Host == "192.168.1.50" && bareHostPortRoom.Port == 8080 && bareHostPortRoom.Token == "",
+            "ReceiverRoomStore parses bare host:port with empty token");
+        Check(directRoom.Name == "宿舍 402" && directRoom.Host == "192.168.1.50" && directRoom.Port == 8080 && directRoom.Token == "" && directRoom.JoinUrl == "http://192.168.1.50:8080",
+            "SavedReceiverRoom.Direct constructs zero-auth LAN room");
         Check(ReceiverRoomStore.ParseJoinUrl("http://192.168.1.50:8080/#join=short") == null && ReceiverRoomStore.ParseJoinUrl("ftp://192.168.1.50/#join=" + tok) == null,
             "ReceiverRoomStore rejects malformed or non-HTTP join URLs");
 
@@ -107,6 +116,45 @@ static class TimelineStreamChecks
             var close = await badSocket.ReceiveAsync(new byte[1024], deadline.Token);
             Check(close.CloseStatus == WebSocketCloseStatus.PolicyViolation, "/stream rejects invalid token with 1008");
             await badSocket.CloseOutputAsync(WebSocketCloseStatus.NormalClosure, "done", deadline.Token);
+        }
+
+        // Zero-auth same-LAN /stream join: empty token receives welcome (with coverToken) and binary audio frames
+        using (var openSocket = new ClientWebSocket())
+        {
+            await openSocket.ConnectAsync(new Uri($"ws://{ipv4.Authority}/stream"), deadline.Token);
+            await openSocket.SendAsync(JsonSerializer.SerializeToUtf8Bytes(new { type = "hello", token = "", name = "免密发现测试" }), WebSocketMessageType.Text, true, deadline.Token);
+            var openBuf = new byte[65536];
+            var openWelcome = false;
+            var openCoverToken = "";
+            var openBinaryFrames = 0;
+            while (!(openWelcome && openBinaryFrames >= 2))
+            {
+                var openLen = 0;
+                ValueWebSocketReceiveResult r;
+                do
+                {
+                    r = await openSocket.ReceiveAsync(openBuf.AsMemory(openLen), deadline.Token);
+                    openLen += r.Count;
+                } while (!r.EndOfMessage);
+                if (r.MessageType == WebSocketMessageType.Close)
+                    throw new Exception("Zero-auth LAN /stream closed unexpectedly");
+                if (r.MessageType == WebSocketMessageType.Binary)
+                {
+                    if (openLen > 8) openBinaryFrames++;
+                }
+                else if (r.MessageType == WebSocketMessageType.Text)
+                {
+                    using var doc = JsonDocument.Parse(openBuf.AsMemory(0, openLen));
+                    if (doc.RootElement.GetProperty("type").GetString() == "welcome")
+                    {
+                        openCoverToken = doc.RootElement.TryGetProperty("coverToken", out var ctProp) ? ctProp.GetString() ?? "" : "";
+                        openWelcome = true;
+                    }
+                }
+            }
+            Check(openWelcome && openCoverToken.Length == 64 && openBinaryFrames >= 2,
+                "/stream allows zero-auth LAN hello, provides coverToken in welcome, and streams binary audio");
+            await openSocket.CloseOutputAsync(WebSocketCloseStatus.NormalClosure, "done", deadline.Token);
         }
 
         using var ws = new ClientWebSocket();

@@ -6,10 +6,11 @@ using Makaretu.Dns;
 
 namespace DormCast.Networking;
 
-public sealed record DiscoveredLanHost(string ServiceName, string HostName, IPAddress IpAddress, int Port)
+public sealed record DiscoveredLanHost(string ServiceName, string HostName, IPAddress IpAddress, int Port, string? DisplayName = null)
 {
     public string Authority => $"{HostName}:{Port}";
     public string IpAuthority => $"{IpAddress}:{Port}";
+    public string FriendlyName => string.IsNullOrWhiteSpace(DisplayName) ? ServiceName : DisplayName;
 }
 
 // Discovers DormCast hosts on the local subnet via mDNS (_http._tcp.local).
@@ -18,6 +19,7 @@ public sealed class LanHostDiscovery : IDisposable
     readonly ConcurrentDictionary<string, DiscoveredLanHost> _hosts = new(StringComparer.OrdinalIgnoreCase);
     readonly ConcurrentDictionary<string, (string Target, ushort Port)> _srvs = new(StringComparer.OrdinalIgnoreCase);
     readonly ConcurrentDictionary<string, IPAddress> _addrs = new(StringComparer.OrdinalIgnoreCase);
+    readonly ConcurrentDictionary<string, string> _names = new(StringComparer.OrdinalIgnoreCase);
     readonly object _gate = new();
     MulticastService? _multicast;
     ServiceDiscovery? _discovery;
@@ -56,6 +58,7 @@ public sealed class LanHostDiscovery : IDisposable
             _hosts.Clear();
             _srvs.Clear();
             _addrs.Clear();
+            _names.Clear();
             if (_multicast == null) { Start(); return; }
             try { _discovery?.QueryServiceInstances("_http._tcp"); }
             catch (Exception ex) { AppLog.Write("LAN mDNS discovery refresh", ex); }
@@ -72,6 +75,7 @@ public sealed class LanHostDiscovery : IDisposable
         try
         {
             _multicast?.SendQuery(e.ServiceInstanceName, type: DnsType.SRV);
+            _multicast?.SendQuery(e.ServiceInstanceName, type: DnsType.TXT);
             _multicast?.SendQuery(e.ServiceInstanceName, type: DnsType.A);
         }
         catch { }
@@ -94,6 +98,7 @@ public sealed class LanHostDiscovery : IDisposable
                     if (srv.TTL == TimeSpan.Zero)
                     {
                         _srvs.TryRemove(instance, out _);
+                        _names.TryRemove(instance, out _);
                         dirty |= _hosts.TryRemove(instance, out _);
                     }
                     else
@@ -104,6 +109,33 @@ public sealed class LanHostDiscovery : IDisposable
                         if (!_addrs.ContainsKey(target))
                         {
                             try { _multicast?.SendQuery(srv.Target, type: DnsType.A); } catch { }
+                        }
+                    }
+                    break;
+                }
+                case TXTRecord txt:
+                {
+                    var key = txt.Name.ToString().TrimEnd('.');
+                    var instance = key.Split('.')[0];
+                    if (!instance.StartsWith("dormcast-", StringComparison.OrdinalIgnoreCase)) break;
+                    if (txt.TTL == TimeSpan.Zero)
+                    {
+                        if (_names.TryRemove(instance, out _)) dirty |= TryMaterialize(instance);
+                    }
+                    else
+                    {
+                        foreach (var entry in txt.Strings)
+                        {
+                            if (entry.StartsWith("name=", StringComparison.OrdinalIgnoreCase))
+                            {
+                                var roomName = entry[5..].Trim();
+                                if (!string.IsNullOrEmpty(roomName))
+                                {
+                                    _names[instance] = roomName;
+                                    dirty |= TryMaterialize(instance);
+                                }
+                                break;
+                            }
                         }
                     }
                     break;
@@ -125,7 +157,8 @@ public sealed class LanHostDiscovery : IDisposable
     bool TryMaterialize(string instance)
     {
         if (!_srvs.TryGetValue(instance, out var srv) || !_addrs.TryGetValue(srv.Target, out var ip)) return false;
-        var next = new DiscoveredLanHost(instance, srv.Target, ip, srv.Port);
+        _names.TryGetValue(instance, out var displayName);
+        var next = new DiscoveredLanHost(instance, srv.Target, ip, srv.Port, displayName);
         if (_hosts.TryGetValue(instance, out var existing) && existing == next) return false;
         _hosts[instance] = next;
         return true;

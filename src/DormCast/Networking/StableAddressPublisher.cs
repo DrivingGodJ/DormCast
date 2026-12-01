@@ -9,7 +9,7 @@ public sealed class StableAddressPublisher : IDisposable
     ServiceDiscovery? _discovery;
     ServiceProfile? _profile;
     public string Status { get; private set; } = "尚未发布固定地址";
-    public void Start(LanInterface nic, JoinIdentity identity, int port)
+    public void Start(LanInterface nic, JoinIdentity identity, int port, string? roomName = null)
     {
         try
         {
@@ -17,6 +17,8 @@ public sealed class StableAddressPublisher : IDisposable
             _discovery = new ServiceDiscovery(_multicast);
             _profile = new ServiceProfile(identity.HostName.Split('.')[0] + $"-{port}", "_http._tcp", (ushort)port, [nic.Address]);
             _profile.HostName = identity.HostName;
+            if (!string.IsNullOrWhiteSpace(roomName))
+                _profile.AddProperty("name", roomName.Trim());
             foreach (var record in _profile.Resources)
             {
                 if (record is AddressRecord) record.Name = identity.HostName;

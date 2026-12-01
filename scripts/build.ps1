@@ -1,5 +1,5 @@
 [CmdletBinding()]
-param([switch]$SkipChecks)
+param([switch]$SkipChecks, [ValidateSet('normal', 'important')][string]$Importance = 'normal')
 $ErrorActionPreference = 'Stop'
 $projectRoot = Split-Path -Parent $PSScriptRoot
 Push-Location $projectRoot
@@ -56,7 +56,7 @@ try {
         $apkHash = (Get-FileHash -LiteralPath $apkItem.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
         $assets += @{ name = $apkItem.Name; size = $apkItem.Length; browser_download_url = "https://github.com/DrivingGodJ/DormCast/releases/download/v$version/$($apkItem.Name)"; digest = "sha256:$apkHash" }
     }
-    $manifest = @{ tag_name = "v$version"; draft = $false; prerelease = $false; body = "DormCast $version"; assets = $assets } | ConvertTo-Json -Depth 5
+    $manifest = @{ tag_name = "v$version"; draft = $false; prerelease = $false; importance = $Importance; body = "DormCast $version"; assets = $assets } | ConvertTo-Json -Depth 5
     [IO.File]::WriteAllText((Join-Path $projectRoot 'artifacts/update.json'), $manifest, [Text.UTF8Encoding]::new($false))
     $releaseFiles = @("artifacts/$installerName", "artifacts/DormCast-$version-win-x64.zip", "artifacts/DormCast-$version-source.zip", 'artifacts/update.json')
     if ($apkItem) { $releaseFiles += "artifacts/$($apkItem.Name)" }

@@ -101,7 +101,9 @@ public sealed class TimelineSession(WebSocket socket, BroadcastServer server) : 
             using var authTimeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
             authTimeout.CancelAfter(TimeSpan.FromSeconds(5));
             var hello = await ReadAsync(authTimeout.Token).ConfigureAwait(false);
-            if (hello.GetProperty("type").GetString() != "hello" || !server.Authenticate(hello.GetProperty("token").GetString()))
+            var isHello = hello.TryGetProperty("type", out var typeProp) && typeProp.ValueKind == JsonValueKind.String && typeProp.GetString() == "hello";
+            var token = hello.TryGetProperty("token", out var tokProp) && tokProp.ValueKind == JsonValueKind.String ? tokProp.GetString() : null;
+            if (!isHello || (!string.IsNullOrEmpty(token) && !server.Authenticate(token)))
             {
                 await socket.CloseAsync(WebSocketCloseStatus.PolicyViolation, "加入链接无效，请重新扫码", authTimeout.Token).ConfigureAwait(false);
                 return;
@@ -119,6 +121,7 @@ public sealed class TimelineSession(WebSocket socket, BroadcastServer server) : 
                 protocol = "timeline-v1",
                 id = Id,
                 name = server.Options.Name,
+                coverToken = server.JoinToken,
                 frameMs = server.Options.FrameMs,
                 sampleRate = 48000,
                 channels = 2,

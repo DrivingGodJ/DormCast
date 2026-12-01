@@ -105,7 +105,7 @@ class PlaybackForegroundService : Service() {
                         roomName = name,
                         hostLabel = "$host:$port",
                         songTitle = name,
-                        songArtist = "正在连接原生时间轴…",
+                        songArtist = "正在连接…",
                         statusTitle = "正在连接"
                     )
                 )
@@ -240,9 +240,9 @@ class PlaybackForegroundService : Service() {
         val toggleLabel = if (isPlaying) "暂停" else "播放"
         val toggleIcon = if (isPlaying) android.R.drawable.ic_media_pause else android.R.drawable.ic_media_play
         val sub = when {
-            state.paused -> "宿舍之音 · 本机已暂停"
-            state.locked -> "宿舍之音 · 原生时间轴已锁定"
-            state.connected -> "宿舍之音 · 正在对齐时间轴"
+            state.paused -> "宿舍之音 · 已暂停"
+            state.locked -> "宿舍之音 · 已同步"
+            state.connected -> "宿舍之音 · 同步中"
             else -> "宿舍之音 · ${state.statusTitle}"
         }
 

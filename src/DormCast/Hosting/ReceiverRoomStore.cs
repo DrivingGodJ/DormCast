@@ -3,25 +3,41 @@ using System.Text.RegularExpressions;
 
 namespace DormCast.Hosting;
 
-public sealed record SavedReceiverRoom(string Id, string Name, string JoinUrl, string Host, int Port, string Token, long LastUsedAt);
+public sealed record SavedReceiverRoom(string Id, string Name, string JoinUrl, string Host, int Port, string Token, long LastUsedAt)
+{
+    public static SavedReceiverRoom Direct(string name, string host, int port) =>
+        new($"{host}:{port}".ToLowerInvariant(), string.IsNullOrWhiteSpace(name) ? host : name.Trim(), $"http://{host}:{port}", host, port, "", DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+}
 
 public static partial class ReceiverRoomStore
 {
     [GeneratedRegex("^[a-fA-F0-9]{64}$")]
     private static partial Regex TokenRegex();
 
+    [GeneratedRegex("^[a-zA-Z0-9._-]+:[0-9]{1,5}(?:/.*)?$")]
+    private static partial Regex BareHostPortRegex();
+
     static string StorePath => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "DormCast", "receiver-rooms.json");
+
+    public static SavedReceiverRoom Direct(string name, string host, int port) => SavedReceiverRoom.Direct(name, host, port);
 
     public static SavedReceiverRoom? ParseJoinUrl(string? raw)
     {
         if (string.IsNullOrWhiteSpace(raw)) return null;
-        if (!Uri.TryCreate(raw.Trim(), UriKind.Absolute, out var uri)) return null;
+        var input = raw.Trim();
+        if (!input.Contains("://", StringComparison.Ordinal))
+        {
+            if (!BareHostPortRegex().IsMatch(input)) return null;
+            input = "http://" + input;
+        }
+        if (!Uri.TryCreate(input, UriKind.Absolute, out var uri)) return null;
         if (!uri.Scheme.Equals("http", StringComparison.OrdinalIgnoreCase) && !uri.Scheme.Equals("https", StringComparison.OrdinalIgnoreCase)) return null;
         if (string.IsNullOrWhiteSpace(uri.Host)) return null;
         var port = uri.IsDefaultPort ? 80 : uri.Port;
         if (port is < 1024 or > 65535 && port != 80) return null;
         var fragment = uri.Fragment.TrimStart('#');
-        if (string.IsNullOrEmpty(fragment)) return null;
+        if (string.IsNullOrEmpty(fragment))
+            return Direct(uri.Host, uri.Host, port);
         string? token = null;
         foreach (var part in fragment.Split('&', StringSplitOptions.RemoveEmptyEntries))
         {

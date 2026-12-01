@@ -55,6 +55,7 @@ public sealed class NativeTimelineReceiver : IAsyncDisposable
     Thread? _renderThread;
 
     string? _outputDeviceId;
+    string? _coverToken;
     int _hardwareCorrectionMs;
     volatile bool _paused;
     volatile bool _connected;
@@ -115,8 +116,8 @@ public sealed class NativeTimelineReceiver : IAsyncDisposable
             _locked = false;
             lock (_stateGate)
             {
-                _state = _connected ? "本机已暂停" : _state;
-                _detail = "点击「继续收听」后将重新对齐并出声。";
+                _state = _connected ? "已暂停" : _state;
+                _detail = "已暂停收听";
             }
             _ = SendSyncReportAsync(playing: false);
         }
@@ -126,8 +127,8 @@ public sealed class NativeTimelineReceiver : IAsyncDisposable
             {
                 if (_connected)
                 {
-                    _state = "正在同步对齐";
-                    _detail = "正在重新对齐统一时间线…";
+                    _state = "正在同步";
+                    _detail = "重新对齐时间线…";
                 }
             }
         }
@@ -182,7 +183,9 @@ public sealed class NativeTimelineReceiver : IAsyncDisposable
         try
         {
             using var req = new HttpRequestMessage(HttpMethod.Get, $"http://{_room.Host}:{_room.Port}/cover/{Uri.EscapeDataString(revision)}");
-            req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", _room.Token);
+            var authToken = !string.IsNullOrWhiteSpace(_room.Token) ? _room.Token : Volatile.Read(ref _coverToken);
+            if (!string.IsNullOrWhiteSpace(authToken))
+                req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", authToken);
             using var resp = await _http.SendAsync(req, ct).ConfigureAwait(false);
             if (!resp.IsSuccessStatusCode) return null;
             return await resp.Content.ReadAsByteArrayAsync(ct).ConfigureAwait(false);
@@ -263,7 +266,7 @@ public sealed class NativeTimelineReceiver : IAsyncDisposable
                 Interlocked.Exchange(ref _receivedFrames, 0);
                 _locked = false;
 
-                await SendJsonAsync(new { type = "hello", token = _room.Token, name = _clientName }).ConfigureAwait(false);
+                await SendJsonAsync(new { type = "hello", token = _room.Token ?? "", name = _clientName }).ConfigureAwait(false);
 
                 var pingTask = Task.Run(() => PingLoopAsync(sessionCts.Token), sessionCts.Token);
                 var reportTask = Task.Run(() => ReportLoopAsync(sessionCts.Token), sessionCts.Token);
@@ -287,8 +290,8 @@ public sealed class NativeTimelineReceiver : IAsyncDisposable
                             lock (_stateGate)
                             {
                                 _connected = false;
-                                _state = "加入链接已失效";
-                                _detail = "请重新扫描或复制主机最新的加入链接。";
+                                _state = "连接被拒绝";
+                                _detail = "请重新连接广播主机";
                             }
                         }
                         break;
@@ -320,7 +323,7 @@ public sealed class NativeTimelineReceiver : IAsyncDisposable
                     if (!_ended)
                     {
                         _state = "正在重连";
-                        _detail = "主机连接中断，正在重试。请确保与广播主机连接在同一个 Wi-Fi / 局域网中。";
+                        _detail = "连接中断，正在重连";
                     }
                 }
             }
@@ -400,22 +403,21 @@ public sealed class NativeTimelineReceiver : IAsyncDisposable
             case "welcome":
             {
                 var name = root.TryGetProperty("name", out var n) ? n.GetString() : null;
+                if (root.TryGetProperty("coverToken", out var ct) && ct.ValueKind == JsonValueKind.String && !string.IsNullOrWhiteSpace(ct.GetString()))
+                    Volatile.Write(ref _coverToken, ct.GetString());
                 lock (_stateGate)
                 {
                     _connected = true;
                     if (!string.IsNullOrWhiteSpace(name))
-                    {
                         _roomName = name;
-                        ReceiverRoomStore.UpdateName(_room.Id, name);
-                    }
                     _syncEnabled = !root.TryGetProperty("syncEnabled", out var se) || se.GetBoolean();
                     if (root.TryGetProperty("syncTargetMs", out var st) && st.TryGetDouble(out var stv)) _targetMs = stv;
                     if (root.TryGetProperty("playoutTargetMs", out var pt) && pt.TryGetDouble(out var ptv)) _playoutTargetMs = ptv;
                     if (root.TryGetProperty("timelineStartMs", out var ts) && ts.TryGetInt32(out var tsv)) _timelineStartMs = tsv;
                     if (root.TryGetProperty("nowPlaying", out var np)) _nowPlaying = JsonSerializer.Deserialize<NowPlayingInfo>(np.GetRawText(), JsonOptions) ?? NowPlayingInfo.Empty;
                     if (root.TryGetProperty("hostControl", out var hc)) _hostControl = JsonSerializer.Deserialize<HostControlState>(hc.GetRawText(), JsonOptions) ?? _hostControl;
-                    _state = _paused ? "本机已暂停" : "正在同步对齐";
-                    _detail = _paused ? "点击「继续收听」后将重新对齐并出声。" : "已连接原生时间轴流，正在校时并对准播放起点…";
+                    _state = _paused ? "已暂停" : "已连接";
+                    _detail = _paused ? "已暂停收听" : "正在校时同步…";
                 }
                 break;
             }
@@ -475,7 +477,7 @@ public sealed class NativeTimelineReceiver : IAsyncDisposable
                     _connected = false;
                     _locked = false;
                     _state = "广播已结束";
-                    _detail = root.TryGetProperty("message", out var m) && m.ValueKind == JsonValueKind.String ? m.GetString() ?? "主机已停止广播。" : "主机已停止广播。";
+                    _detail = root.TryGetProperty("message", out var m) && m.ValueKind == JsonValueKind.String ? m.GetString() ?? "主机已停止广播" : "主机已停止广播";
                 }
                 break;
             }
@@ -563,8 +565,8 @@ public sealed class NativeTimelineReceiver : IAsyncDisposable
                             {
                                 lock (_stateGate)
                                 {
-                                    _state = "正在同步对齐";
-                                    _detail = serverNow == null ? "正在同步主机单调时钟…" : "正在等待缓冲音频帧，对齐后自动出声…";
+                                    _state = "正在同步";
+                                    _detail = serverNow == null ? "正在校准时钟…" : "正在缓冲音频…";
                                     _alignmentErrorMs = null;
                                 }
                             }
@@ -583,8 +585,8 @@ public sealed class NativeTimelineReceiver : IAsyncDisposable
                                     buffer.AsSpan(0, frames * 2).Clear();
                                     lock (_stateGate)
                                     {
-                                        _state = "正在同步对齐";
-                                        _detail = $"正在填充目标时间线缓冲（目标 {Math.Round(effectiveTarget)} ms）…";
+                                        _state = "正在同步";
+                                        _detail = $"正在缓冲（目标 {Math.Round(effectiveTarget)} ms）";
                                     }
                                 }
                                 else
@@ -602,8 +604,8 @@ public sealed class NativeTimelineReceiver : IAsyncDisposable
                                     lastDetailAt = Environment.TickCount64;
                                     lock (_stateGate)
                                     {
-                                        _state = "正在收听（原生时间轴）";
-                                        _detail = $"已与主机统一时间线锁定 · 输出设备 {deviceName}";
+                                        _state = "正在收听";
+                                        _detail = $"已同步 · {deviceName}";
                                         _alignmentErrorMs = 0;
                                     }
                                 }
@@ -631,9 +633,9 @@ public sealed class NativeTimelineReceiver : IAsyncDisposable
                                 lock (_stateGate)
                                 {
                                     _alignmentErrorMs = errMs;
-                                    _state = "正在收听（原生时间轴）";
+                                    _state = "正在收听";
                                     if (updateDetail)
-                                        _detail = $"已锁定时钟时间线（偏差 {errMs:+0.0;-0.0;0.0} ms）· {deviceName}";
+                                        _detail = $"偏差 {errMs:+0.0;-0.0;0.0} ms · {deviceName}";
                                 }
                             }
                         }
@@ -652,8 +654,8 @@ public sealed class NativeTimelineReceiver : IAsyncDisposable
                 {
                     if (!_ended)
                     {
-                        _state = "输出设备暂不可用";
-                        _detail = "正在重新打开本机物理扬声器 / 耳机…";
+                        _state = "输出设备不可用";
+                        _detail = "正在重试音频输出…";
                     }
                 }
             }

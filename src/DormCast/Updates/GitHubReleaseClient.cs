@@ -5,7 +5,12 @@ using System.Text.RegularExpressions;
 
 namespace DormCast.Updates;
 
-public sealed record ReleaseUpdate(Version Version, string Notes, Uri Download, long Size, string Sha256);
+public enum UpdateImportance { Normal, Important }
+
+public sealed record ReleaseUpdate(Version Version, string Notes, Uri Download, long Size, string Sha256, UpdateImportance Importance = UpdateImportance.Normal)
+{
+    public bool IsImportant => Importance == UpdateImportance.Important;
+}
 public sealed record ReleaseAsset(string Name, Version Version, Uri Download, long Size, string Sha256);
 
 public sealed class GitHubReleaseClient : IDisposable
@@ -65,7 +70,25 @@ public sealed class GitHubReleaseClient : IDisposable
             if (size is <= 0 or > MaximumSize) throw new InvalidDataException("更新包大小无效。");
             var digest = asset.TryGetProperty("digest", out var d) ? d.GetString() ?? "" : "";
             if (!Regex.IsMatch(digest, "^sha256:[a-fA-F0-9]{64}$")) throw new InvalidDataException("该 Release 缺少 SHA-256 校验信息，请从官方 Release 页面手动下载。");
-            return new ReleaseUpdate(version, root.TryGetProperty("body", out var notes) ? notes.GetString() ?? "" : "", new Uri(expected), size, digest[7..].ToLowerInvariant());
+            var notesText = root.TryGetProperty("body", out var notes) ? notes.GetString() ?? "" : "";
+            UpdateImportance importance;
+            if (root.TryGetProperty("importance", out var imp) && imp.ValueKind == JsonValueKind.String)
+            {
+                importance = imp.GetString()?.Trim().Equals("important", StringComparison.OrdinalIgnoreCase) == true
+                    ? UpdateImportance.Important
+                    : UpdateImportance.Normal;
+            }
+            else if (notesText.Contains("<!-- dormcast-importance:important -->", StringComparison.OrdinalIgnoreCase)
+                || notesText.Contains("[重要更新]", StringComparison.OrdinalIgnoreCase)
+                || notesText.Contains("【重要更新】", StringComparison.OrdinalIgnoreCase))
+            {
+                importance = UpdateImportance.Important;
+            }
+            else
+            {
+                importance = UpdateImportance.Normal;
+            }
+            return new ReleaseUpdate(version, notesText, new Uri(expected), size, digest[7..].ToLowerInvariant(), importance);
         }
         throw new InvalidDataException("新版本尚未提供 Windows x64 安装包，请稍后再试。");
     }

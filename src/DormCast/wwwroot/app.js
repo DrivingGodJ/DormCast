@@ -93,11 +93,11 @@
     return ramp.from + (ramp.to - ramp.from) * fraction;
   }
   function syncTick() {
-    if (!syncEnabled) { el('syncStatus').textContent = '主机未启用统一同步。'; return; }
+    if (!syncEnabled) { el('syncStatus').textContent = '主机未启用统一同步'; return; }
     el('groupTarget').textContent = `${Math.round(commonTargetMs)} ms`;
     const directAudio = useDirectBackgroundAudio();
     if (!sourceClock.ready) {
-      if (!syncReady && isPlaying()) el('syncStatus').textContent = '正在校准网络时钟，对齐后自动出声…';
+      if (!syncReady && isPlaying()) el('syncStatus').textContent = '正在校时，对齐后出声…';
       return;
     }
     if (directAudio) { if (!isPlaying()) return; }
@@ -108,8 +108,8 @@
     let measurement = sourceLatency(point, sourceClock, performance.now(), performance.timeOrigin, outputMs, timelineStartMs);
     fallbackTiming = measurement === null;
     if (fallbackTiming) {
-      if (serverCompensation && document.hidden) { el('syncStatus').textContent = '后台由主机持续补偿，本机测量等待恢复前台。'; return; }
-      if (performance.now() - playbackStartedAt < 4000) { el('syncStatus').textContent = '正在等待源播放时间戳，对齐后自动出声…'; return; }
+      if (serverCompensation && document.hidden) { el('syncStatus').textContent = '后台持续补偿中'; return; }
+      if (performance.now() - playbackStartedAt < 4000) { el('syncStatus').textContent = '等待时间戳，对齐后出声…'; return; }
       // Compatibility playback must remain audible even when a browser omits RTP playout timestamps.
       // Its buffer estimate never participates in choosing the slowest measured device.
       measurement = bufferEstimateMs + sourceClock.best.rtt / 2 + outputMs;
@@ -127,14 +127,14 @@
       cancelFadeIn();
       if (directAudio && mediaOutput) mediaOutput.muted = true;
       else if (gain && audioContext) gain.gain.setTargetAtTime(0, audioContext.currentTime, 0.03);
-      el('syncStatus').textContent = '此设备超过 2 秒同步上限，请重连或检查蓝牙/网络。';
+      el('syncStatus').textContent = '超过 2 秒同步上限，请重连';
       return;
     }
     if (!directAudio && !delayNode) return;
-    const direction = syncDirection === 'decreasing' ? `正在下调至 ${Math.round(desiredTargetMs)}ms。` : syncDirection === 'settling' ? `观察稳定后下调至 ${Math.round(desiredTargetMs)}ms。` : '';
+    const direction = syncDirection === 'decreasing' ? `下调至 ${Math.round(desiredTargetMs)}ms · ` : syncDirection === 'settling' ? `稳定后下调至 ${Math.round(desiredTargetMs)}ms · ` : '';
     const detailText = () => serverCompensation
-      ? `${direction}主机补偿 ${Math.round(senderDelayMs)}ms · 参考：${referenceDevice}。${directAudio ? '已直连原生音频播放器以增强后台保活。' : backgroundMode ? '后台媒体输出的额外缓冲可在详情中校准。' : ''}`
-      : `${direction}基础 ${Math.round(naturalMs)}ms + 硬件校准 ${hardwareMs}ms + 自动补偿 ${Math.round(addedDelaySeconds() * 1000)}ms。参考：${referenceDevice}。`;
+      ? `${direction}主机补偿 ${Math.round(senderDelayMs)}ms · 参考 ${referenceDevice}`
+      : `${direction}基础 ${Math.round(naturalMs)}ms + 校准 ${hardwareMs}ms + 补偿 ${Math.round(addedDelaySeconds() * 1000)}ms · 参考 ${referenceDevice}`;
     if (!syncReady) {
       const current = directAudio ? 0 : addedDelaySeconds();
       const plan = directAudio || serverCompensation ? { seconds: 0, duration: 0.25 } : delayPlan(commonTargetMs, naturalMs, hardwareMs, current);
@@ -156,15 +156,15 @@
       if (!gate.unlock) {
         const signed = `${effectiveError > 0 ? '+' : ''}${Math.round(effectiveError)}ms`;
         const waitHint = gate.reason === 'measuring'
-          ? '正在测量网络与设备延迟，对齐后自动出声…'
+          ? '正在测量延迟，对齐后出声…'
           : gate.reason === 'confirming'
-            ? `即将完成对齐（偏差 ${signed}），马上出声…`
+            ? `即将对齐（偏差 ${signed}）…`
             : gate.reason === 'compensating'
-              ? `正在等待主机补偿收敛（当前偏差 ${signed}），对齐后自动出声…`
-              : `正在等待同步对齐（当前偏差 ${signed}），对齐后自动出声…`;
+              ? `主机补偿收敛中（偏差 ${signed}）…`
+              : `等待同步对齐（偏差 ${signed}）…`;
         el('syncStatus').textContent = waitHint;
         el('syncDetail').textContent = detailText();
-        if (connected && !paused) status('等待同步对齐', waitHint, true);
+        if (connected && !paused) status('正在同步', waitHint, true);
         return;
       }
       if (directAudio) {
@@ -178,10 +178,10 @@
         if (!paused) gain.gain.setTargetAtTime(1, audioContext.currentTime, 0.05);
       }
       const readyMsg = gate.reason === 'fallback'
-        ? '已启用兼容播放，主机播放什么，这里就听到什么。'
+        ? '已启用兼容播放'
         : gate.reason === 'timeout'
-          ? '已开始播放，仍在后台平滑对齐统一延迟。'
-          : '已同步对齐，主机播放什么，这里就听到什么。';
+          ? '已开始播放，后台继续对齐'
+          : '已同步收听';
       if (connected && !paused) status('正在收听', readyMsg, true);
     } else if (!directAudio) {
       const current = addedDelaySeconds(), plan = serverCompensation ? { seconds: 0, duration: 0.25 } : delayPlan(commonTargetMs, naturalMs, hardwareMs, current);
@@ -195,7 +195,7 @@
     const instantaneousError = corrected + (directAudio ? 0 : addedDelaySeconds() * 1000) - playoutTargetMs;
     displayError = displayError === null ? instantaneousError : displayError + (instantaneousError - displayError) * 0.25;
     const error = displayError;
-    el('syncStatus').textContent = document.hidden && serverCompensation ? '后台由主机持续补偿；实际播放测量需恢复前台确认。' : fallbackTiming ? '兼容播放：浏览器缺少源时间戳，缓冲估计无法保证同步。' : `${Math.abs(error) > 15 ? '正在平滑对齐' : '已按源时间线补偿'} · 平滑估计偏差 ${error > 0 ? '+' : ''}${Math.round(error)}ms`;
+    el('syncStatus').textContent = document.hidden && serverCompensation ? '后台持续补偿中' : fallbackTiming ? '兼容播放（无源时间戳）' : `${Math.abs(error) > 15 ? '平滑对齐中' : '已同步'} · 偏差 ${error > 0 ? '+' : ''}${Math.round(error)}ms`;
     el('syncDetail').textContent = detailText();
   }
   function status(text, message, live = false) {
@@ -220,10 +220,10 @@
     };
   }
   function defaultRemoteFeedback() {
-    if (!wsReady || ended) return '连接后可控制主机播放、切歌与音量';
-    if (!remoteControl.enabled) return '主机已在设置中关闭浏览器远程控制';
+    if (!wsReady || ended) return '连接后可控制播放与音量';
+    if (!remoteControl.enabled) return '主机未开启远程控制';
     if (remoteControl.volume.available && remoteControl.volume.deviceName) return `主机扬声器：${remoteControl.volume.deviceName}`;
-    return '可控制主机播放、暂停与切歌';
+    return '可控制播放与切歌';
   }
   function showRemoteFeedback(text, isError = false) {
     if (!text) return;
@@ -317,11 +317,11 @@
     if (!connected || paused || !playbackStartedAt || isPlaying()) return;
     send({ type: 'sync-report', data: { playing: false } });
     el('listen').textContent = '继续收听 ↗';
-    status('播放被系统暂停', '返回页面后点「继续收听」。请检查省电设置；部分系统会暂停后台网页。');
+    status('播放已暂停', '返回后点「继续收听」恢复');
   }
   async function play() {
-    if (localMonitorOnly) { status('主机网页预览', '主机声音由桌面软件同步播放，网页不重复出声，避免回授。', connected); return; }
-    if (!stream) { status('等待音频', '正在连接主机，连接成功后即可开始收听。'); return; }
+    if (localMonitorOnly) { status('主机预览', '主机由桌面端播放，网页不重复出声', connected); return; }
+    if (!stream) { status('等待音频', '正在连接主机…'); return; }
     try {
       if (useDirectBackgroundAudio()) {
         // Bypass AudioContext entirely when host handles delay compensation, keeping native media playback alive in mobile background/lock-screen.
@@ -379,12 +379,12 @@
         gain.gain.setTargetAtTime(1, audioContext.currentTime, 0.03);
       }
       if (!isPlaying()) throw new Error('autoplay');
-      el('listen').textContent = '暂停本机收听';
-      status(connected ? (syncEnabled && !syncReady ? '等待同步对齐' : '正在收听') : '正在连接', syncEnabled && !syncReady ? '正在等待同步对齐，对齐后自动出声…' : '主机播放什么，这里就听到什么。', connected);
+      el('listen').textContent = '暂停收听';
+      status(connected ? (syncEnabled && !syncReady ? '正在同步' : '正在收听') : '正在连接', syncEnabled && !syncReady ? '对齐后自动出声…' : '已同步收听', connected);
       send({ type: 'visibility', hidden: document.hidden });
     } catch {
       el('listen').textContent = '开始收听 ↗';
-      status('等待点击收听', '浏览器需要你点一次「开始收听」，允许播放声音。');
+      status('等待收听', '点「开始收听」允许播放声音');
     }
   }
   function applyBuffer() {
@@ -395,8 +395,8 @@
         if ('jitterBufferTarget' in receiver) { receiver.jitterBufferTarget = targetMs; hinted = true; }
       } catch { /* The browser may reject or ignore a target. */ }
     }
-    const owner = serverCompensation ? '主机发送补偿' : '本机播放补偿';
-    el('bufferSupport').textContent = hinted ? `原生抖动缓冲目标 ${targetMs}ms；统一同步另由${owner}执行。` : `使用浏览器默认抖动缓冲，统一同步由${owner}执行。`;
+    const owner = serverCompensation ? '主机补偿' : '本机补偿';
+    el('bufferSupport').textContent = hinted ? `抖动缓冲目标 ${targetMs}ms · ${owner}` : `默认抖动缓冲 · ${owner}`;
   }
   async function cleanup() {
     clearInterval(statsTimer); clearInterval(pingTimer); clearInterval(syncTimer);
@@ -421,7 +421,7 @@
     if (ended || retryTimer) return;
     generation++;
     const delay = Math.min(1000 * 2 ** Math.min(retries++, 5), 15000);
-    status('正在重连', message || '连接暂时中断，正在自动回到实时音频。');
+    status('正在重连', message || '连接中断，正在重连…');
     void cleanup();
     retryTimer = setTimeout(() => { retryTimer = null; void connect(); }, delay);
   }
@@ -464,7 +464,7 @@
       // A stalled transport rejoins live instead of replaying a growing backlog.
       if (received === stats.lastPackets) stats.stalled = (stats.stalled || 0) + 1; else stats.stalled = 0;
       stats.lastPackets = received;
-      if (stats.stalled >= 4) reconnect('音频传输中断，正在重新连接。请检查 Wi-Fi、防火墙或 AP 隔离。');
+      if (stats.stalled >= 4) reconnect('音频中断，正在重连…');
     } catch { /* Connection changes while collecting stats are expected. */ }
   }
   async function receive(message, currentGeneration) {
@@ -480,8 +480,8 @@
         serverCompensation = message.serverCompensation === true;
         localMonitorOnly = message.localMonitorOnly === true;
         if (localMonitorOnly) {
-          el('listen').disabled = true; el('listen').textContent = '由桌面统一播放';
-          el('syncStatus').textContent = '本机网页只查看状态，不参与最慢接收端计算。';
+          el('listen').disabled = true; el('listen').textContent = '由桌面端播放';
+          el('syncStatus').textContent = '主机预览模式';
         }
         const bitrate = Number.isFinite(message.bitrate) ? message.bitrate : 256000;
         el('tech').textContent = `Opus ${Math.round(bitrate / 1000)}kbps · 48kHz · 立体声 · ${message.frameMs}ms 帧 · 局域网直连`;
@@ -500,9 +500,9 @@
           connected = peer.connectionState === 'connected';
           if (connected) {
             retries = 0;
-            if (localMonitorOnly) status('主机网页预览', '主机声音由桌面软件同步播放，网页不重复出声，避免回授。', true);
-            else if (isPlaying() && !paused && syncEnabled && !syncReady) status('等待同步对齐', '正在等待同步对齐，对齐后自动出声…', true);
-            else status(isPlaying() && !paused ? '正在收听' : '已连接', paused ? '已暂停本机，广播仍在继续。' : isPlaying() ? '主机播放什么，这里就听到什么。' : '点「开始收听」即可播放声音。', true);
+            if (localMonitorOnly) status('主机预览', '主机由桌面端播放，网页不重复出声', true);
+            else if (isPlaying() && !paused && syncEnabled && !syncReady) status('正在同步', '对齐后自动出声…', true);
+            else status(isPlaying() && !paused ? '正在收听' : '已连接', paused ? '已暂停收听' : isPlaying() ? '已同步收听' : '点「开始收听」开始播放', true);
           } else if (['failed', 'disconnected'].includes(peer.connectionState)) reconnect();
         };
         const offer = await peer.createOffer();
@@ -526,7 +526,7 @@
       case 'pong': {
         const now = performance.now(); sourceClock.observe(message.clientMs, message.serverReceiveMs, message.serverSendMs, now);
         const best = sourceClock.best;
-        if (best) el('clock').textContent = `四时间戳校时往返 ${best.rtt.toFixed(1)}ms，时钟估计不确定度至少 ±${(best.rtt / 2).toFixed(1)}ms。此值不包含未报告的硬件延迟。`;
+        if (best) el('clock').textContent = `校时往返 ${best.rtt.toFixed(1)}ms · 误差 ±${(best.rtt / 2).toFixed(1)}ms`;
         break;
       }
       case 'timeline':
@@ -539,8 +539,8 @@
         void media.update(message.nowPlaying, token);
         applyHostState(message.nowPlaying, message.hostControl);
         if (!localMonitorOnly) syncTick();
-        if (message.audio?.error) status('主机音频异常', '主机音频编码已停止，请主机重新开启广播。');
-        else if (message.audio?.capture?.includes('重试')) status('等待主机音频设备', '主机输出设备暂不可用，正在自动恢复。');
+        if (message.audio?.error) status('主机音频异常', '请主机重新开启广播');
+        else if (message.audio?.capture?.includes('重试')) status('等待主机音频', '主机输出设备恢复中…');
         break;
       case 'host-state':
         if (message.nowPlaying) void media.update(message.nowPlaying, token);
@@ -554,7 +554,7 @@
       case 'ended':
         ended = true; generation++; clearTimeout(retryTimer); retryTimer = null;
         await cleanup(); el('listen').textContent = '广播已结束'; el('listen').disabled = true;
-        status('广播已结束', '主机已停止广播。下次使用同一个收藏链接，或点「重新连接」即可加入。'); break;
+        status('广播已结束', '主机已停止广播'); break;
     }
   }
   async function connect() {
@@ -562,23 +562,23 @@
     const currentGeneration = ++generation;
     await cleanup();
     if (!token.match(/^[a-f0-9]{64}$/i)) {
-      status('需要加入链接', '请扫描主机上的二维码，或粘贴主机提供的完整加入链接。'); el('listen').disabled = true; return;
+      status('需要加入链接', '请扫码或输入主机加入链接'); el('listen').disabled = true; return;
     }
     if (!window.RTCPeerConnection) {
-      status('浏览器不支持连接', '请更新 Safari、Chrome、Edge 或 Firefox。此浏览器可能限制 HTTP 下的 WebRTC。'); el('listen').disabled = true; return;
+      status('浏览器不支持', '当前浏览器不支持 WebRTC'); el('listen').disabled = true; return;
     }
-    status('正在连接', '请确保所有设备连接在同一个 Wi-Fi / 局域网中，才能正常收听。');
+    status('正在连接', '连接局域网主机…');
     el('listen').disabled = false; el('listen').textContent = '开始收听 ↗';
     const socket = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/signal`); ws = socket;
     let chain = Promise.resolve();
     socket.onopen = () => { if (currentGeneration === generation) send({ type: 'hello', token, name: clientName }); };
-    socket.onmessage = e => { chain = chain.then(() => receive(JSON.parse(e.data), currentGeneration)).catch(error => { if (currentGeneration !== generation) return; console.warn('Broadcast negotiation:', error); reconnect('音频连接失败，正在重试。请确保所有设备连接同一 Wi-Fi，并检查防火墙或 AP 隔离。'); }); };
+    socket.onmessage = e => { chain = chain.then(() => receive(JSON.parse(e.data), currentGeneration)).catch(error => { if (currentGeneration !== generation) return; console.warn('Broadcast negotiation:', error); reconnect('连接失败，正在重试…'); }); };
     socket.onclose = e => {
       if (currentGeneration !== generation) return;
       if (e.code === 1008) {
         clearSavedToken();
-        ended = true; void cleanup(); status('加入链接已失效', '请重新扫描主机当前二维码。'); el('listen').disabled = true;
-      } else reconnect('主机连接中断，正在重试。请确保与广播主机连接在同一个 Wi-Fi / 局域网中。');
+        ended = true; void cleanup(); status('链接已失效', '请重新扫描主机二维码'); el('listen').disabled = true;
+      } else reconnect('连接中断，正在重连…');
     };
     socket.onerror = () => { /* onclose schedules bounded-backoff reconnection. */ };
   }
@@ -589,7 +589,7 @@
     if (mediaOutput) { mediaOutput.muted = syncEnabled; mediaOutput.pause(); }
     fallback?.pause();
     send({ type: 'sync-report', data: { playing: false } });
-    el('listen').textContent = '继续收听 ↗'; status('本机已暂停', '点击继续后将重新同步对齐并恢复出声。', connected);
+    el('listen').textContent = '继续收听 ↗'; status('已暂停', '点击继续后重新对齐播放', connected);
   }
   window.DormCastPlayer = { play: () => void play(), pause: pauseListening, toggle: () => { if (isPlaying()) pauseListening(); else void play(); } };
   media.init(() => void play(), pauseListening);
@@ -681,9 +681,9 @@
     if (!document.hidden) {
       naturalWindow = []; sourceClock = new SourceClock(); lastPing = 0;
       send({ type: 'ping', clientMs: performance.now() });
-      el('syncStatus').textContent = '已恢复前台，正在重新校时与测量。';
+      el('syncStatus').textContent = '已回前台，正在重新校时';
       if (!connected && !ended) reconnect(); else interrupted();
-    } else if (serverCompensation) el('syncStatus').textContent = '后台由主机持续补偿，本机测量暂停时不显示已对齐。';
+    } else if (serverCompensation) el('syncStatus').textContent = '后台持续补偿中';
   });
   void connect();
 })();
