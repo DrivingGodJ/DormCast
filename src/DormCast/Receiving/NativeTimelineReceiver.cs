@@ -63,6 +63,8 @@ public sealed class NativeTimelineReceiver : IAsyncDisposable
     volatile bool _syncEnabled = true;
     volatile int _timelineStartMs = AudioEngine.TimelineStartMs;
     long _receivedFrames;
+    long _renderTicks;
+    long _snapCount;
     double _targetMs = 250;
     double _playoutTargetMs = 250;
     double _outputLatencyMs;
@@ -89,6 +91,8 @@ public sealed class NativeTimelineReceiver : IAsyncDisposable
     }
 
     public SavedReceiverRoom Room => _room;
+    public long RenderTicks => Interlocked.Read(ref _renderTicks);
+    public long SnapCount => Interlocked.Read(ref _snapCount);
 
     public void Start()
     {
@@ -495,6 +499,7 @@ public sealed class NativeTimelineReceiver : IAsyncDisposable
                     ? enumerator.GetDefaultAudioEndpoint(DataFlow.Render, Role.Multimedia)
                     : enumerator.GetDevice(targetDeviceId);
                 var activeId = device.ID;
+                var deviceName = device.FriendlyName;
                 using var client = device.AudioClient;
                 using var ready = new EventWaitHandle(false, EventResetMode.AutoReset);
                 client.Initialize(
@@ -515,6 +520,7 @@ public sealed class NativeTimelineReceiver : IAsyncDisposable
                 {
                     client.Start();
                     var lastDeviceCheck = Environment.TickCount64;
+                    long lastDetailAt = 0;
                     while (!_stop.IsCancellationRequested)
                     {
                         lock (_stateGate)
@@ -593,10 +599,11 @@ public sealed class NativeTimelineReceiver : IAsyncDisposable
                                         buffer[i * 2] *= g;
                                         buffer[i * 2 + 1] *= g;
                                     }
+                                    lastDetailAt = Environment.TickCount64;
                                     lock (_stateGate)
                                     {
                                         _state = "正在收听（原生时间轴）";
-                                        _detail = $"已与主机统一时间线锁定 · 输出设备 {device.FriendlyName}";
+                                        _detail = $"已与主机统一时间线锁定 · 输出设备 {deviceName}";
                                         _alignmentErrorMs = 0;
                                     }
                                 }
@@ -617,11 +624,16 @@ public sealed class NativeTimelineReceiver : IAsyncDisposable
                                         buffer[i * 2 + 1] *= g;
                                     }
                                 }
+                                Interlocked.Increment(ref _renderTicks);
+                                if (snap) Interlocked.Increment(ref _snapCount);
+                                var updateDetail = snap || tick - lastDetailAt >= 150;
+                                if (updateDetail) lastDetailAt = tick;
                                 lock (_stateGate)
                                 {
                                     _alignmentErrorMs = errMs;
                                     _state = "正在收听（原生时间轴）";
-                                    _detail = $"已锁定时钟时间线（偏差 {errMs:+0.0;-0.0;0.0} ms）· {device.FriendlyName}";
+                                    if (updateDetail)
+                                        _detail = $"已锁定时钟时间线（偏差 {errMs:+0.0;-0.0;0.0} ms）· {deviceName}";
                                 }
                             }
                         }

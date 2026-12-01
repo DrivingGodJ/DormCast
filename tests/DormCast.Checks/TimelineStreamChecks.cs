@@ -98,7 +98,7 @@ static class TimelineStreamChecks
         await host.StartAsync(new BroadcastOptions(Port: 18097, RemoteControlEnabled: true), nic, mockCtrl);
         var ipv4 = new Uri(host.IpJoinUrl!);
         var token = ipv4.Fragment[6..];
-        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(20));
 
         using (var badSocket = new ClientWebSocket())
         {
@@ -231,6 +231,32 @@ static class TimelineStreamChecks
             "host client snapshot reports connected /stream session as 原生时间轴");
 
         await ws.CloseOutputAsync(WebSocketCloseStatus.NormalClosure, "done", deadline.Token);
+
+        var phys = AudioDevices.ResolvePhysicalOutput(null);
+        if (phys != null)
+        {
+            var rxRoom = ReceiverRoomStore.ParseJoinUrl(host.IpJoinUrl!) ?? throw new Exception("Invalid host IP join URL");
+            await using var rx = new NativeTimelineReceiver(rxRoom, phys.Id, 0, "Render cadence check");
+            rx.Start();
+            var lockDeadline = DateTime.UtcNow.AddSeconds(4);
+            while (!rx.Snapshot().Locked && DateTime.UtcNow < lockDeadline)
+                await Task.Delay(50, deadline.Token);
+            Check(rx.Snapshot().Locked, $"NativeTimelineReceiver locks onto live /stream loop ({rx.Snapshot().Detail})");
+
+            var ticksBefore = rx.RenderTicks;
+            var snapsBefore = rx.SnapCount;
+            await Task.Delay(500, deadline.Token);
+            var ticksAfter = rx.RenderTicks;
+            var snapsAfter = rx.SnapCount;
+            var snap = rx.Snapshot();
+            var tickDelta = ticksAfter - ticksBefore;
+            var snapDelta = snapsAfter - snapsBefore;
+            Check(tickDelta >= 30, $"NativeTimelineReceiver maintains ~10ms WASAPI cadence ({tickDelta} ticks in 500ms)");
+            Check(snapDelta <= 1, $"NativeTimelineReceiver plays continuously without COM-stall snaps ({snapDelta} snaps in 500ms)");
+            Check(snap.Connected && snap.Locked && snap.AlignmentErrorMs is { } alignErr && Math.Abs(alignErr) < 30.0,
+                $"NativeTimelineReceiver stays tightly aligned (err={snap.AlignmentErrorMs:0.0} ms)");
+        }
+
         await host.StopAsync();
         Check(true, "/stream integration check shuts down cleanly");
     }

@@ -73,6 +73,7 @@ class NativeTimelinePlayer(
     private val buffer = TimelinePcmBuffer(48000 * 4)
     private val decoder = OpusDecoder(48000, 2)
     private val decodeGate = Any()
+    private val stateGate = Any()
     private val decodeScratch = ShortArray(1920 * 2)
 
     private val stopped = AtomicBoolean(false)
@@ -173,14 +174,18 @@ class NativeTimelinePlayer(
     }
 
     private fun updateState(transform: PlayerUiState.() -> PlayerUiState) {
-        val next = uiState.transform()
-        uiState = next
-        onStateChanged(next)
+        synchronized(stateGate) {
+            val next = uiState.transform()
+            uiState = next
+            onStateChanged(next)
+        }
     }
 
     private fun publishState(state: PlayerUiState) {
-        uiState = state
-        onStateChanged(state)
+        synchronized(stateGate) {
+            uiState = state
+            onStateChanged(state)
+        }
     }
 
     private fun runNetworkLoop() {
@@ -188,6 +193,7 @@ class NativeTimelinePlayer(
         while (!stopped.get() && !ended.get()) {
             val doneLatch = java.util.concurrent.CountDownLatch(1)
             clock.clear()
+            buffer.clear()
             receivedFrames.set(0)
             locked.set(false)
 
@@ -198,14 +204,15 @@ class NativeTimelinePlayer(
 
             val ws = httpClient.newWebSocket(request, object : WebSocketListener() {
                 override fun onOpen(webSocket: WebSocket, response: Response) {
-                    activeSocket = webSocket
                     retries = 0
                     val hello = JSONObject().apply {
                         put("type", "hello")
                         put("token", token)
                         put("name", "Android 原生客户端 (${Build.MODEL})")
                     }
-                    webSocket.send(hello.toString())
+                    if (webSocket.send(hello.toString())) {
+                        activeSocket = webSocket
+                    }
                 }
 
                 override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
@@ -475,6 +482,7 @@ class NativeTimelinePlayer(
         val chunkFrames = 480 // 10ms per write
         val minBuf = AudioTrack.getMinBufferSize(sampleRate, AudioFormat.CHANNEL_OUT_STEREO, AudioFormat.ENCODING_PCM_16BIT)
         val trackBufBytes = maxOf(minBuf, chunkFrames * 4 * 4)
+        val maxQueuedFrames = maxOf(trackBufBytes / 4 + 4800, 9600).toLong()
 
         val attrs = AudioAttributes.Builder()
             .setUsage(AudioAttributes.USAGE_MEDIA)
@@ -486,137 +494,162 @@ class NativeTimelinePlayer(
             .setChannelMask(AudioFormat.CHANNEL_OUT_STEREO)
             .build()
 
-        val builder = AudioTrack.Builder()
-            .setAudioAttributes(attrs)
-            .setAudioFormat(format)
-            .setBufferSizeInBytes(trackBufBytes)
-            .setTransferMode(AudioTrack.MODE_STREAM)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            builder.setPerformanceMode(AudioTrack.PERFORMANCE_MODE_LOW_LATENCY)
-        }
-        val track = builder.build()
-
         val pcmOut = ShortArray(chunkFrames * 2)
         val audioTimestamp = AudioTimestamp()
-        var writtenFrames = 0L
-        var estimatedLatMs = (trackBufBytes / 4.0) / 48.0
-        var cursor = Double.NaN
-        var waitStartNs = 0L
-        var uiTick = 0
 
-        try {
-            track.play()
-            while (!stopped.get()) {
-                if (track.getTimestamp(audioTimestamp)) {
-                    val queuedFrames = (writtenFrames - audioTimestamp.framePosition).coerceIn(480L, 24000L)
-                    val measuredMs = queuedFrames / 48.0
-                    estimatedLatMs = estimatedLatMs * 0.8 + measuredMs * 0.2
+        while (!stopped.get()) {
+            var track: AudioTrack? = null
+            var shouldRetry = false
+            try {
+                val builder = AudioTrack.Builder()
+                    .setAudioAttributes(attrs)
+                    .setAudioFormat(format)
+                    .setBufferSizeInBytes(trackBufBytes)
+                    .setTransferMode(AudioTrack.MODE_STREAM)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    builder.setPerformanceMode(AudioTrack.PERFORMANCE_MODE_LOW_LATENCY)
                 }
-                outputLatencyMs = estimatedLatMs
+                val activeTrack = builder.build()
+                track = activeTrack
 
-                val serverNow = clock.serverNowMs(localNowMs())
-                val isPaused = paused.get()
-                val isConn = connected.get()
-                val framesRx = receivedFrames.get()
+                var writtenFrames = 0L
+                var estimatedLatMs = (trackBufBytes / 4.0) / 48.0
+                var cursor = Double.NaN
+                var waitStartNs = 0L
+                var uiTick = 0
+                locked.set(false)
+                alignmentErrorMs = null
 
-                if (!isConn || isPaused || serverNow == null || framesRx < 3) {
-                    Arrays.fill(pcmOut, 0.toShort())
-                    cursor = Double.NaN
-                    locked.set(false)
-                    waitStartNs = 0L
-                    alignmentErrorMs = null
-                    if (isConn && !isPaused && uiTick++ % 25 == 0) {
-                        updateState {
-                            copy(
-                                locked = false,
-                                outputLatencyMs = estimatedLatMs,
-                                alignmentErrorMs = null,
-                                statusTitle = "正在同步对齐",
-                                statusDetail = if (serverNow == null) "正在同步主机单调时钟…" else "正在填充目标时间线缓冲…"
-                            )
+                activeTrack.play()
+                while (!stopped.get()) {
+                    if (activeTrack.getTimestamp(audioTimestamp)) {
+                        val pos = audioTimestamp.framePosition
+                        val ageNs = System.nanoTime() - audioTimestamp.nanoTime
+                        if (pos > 0L && ageNs in 0L..500_000_000L) {
+                            val estPlayPos = pos + (ageNs * sampleRate) / 1_000_000_000L
+                            val queuedFrames = (writtenFrames - estPlayPos).coerceIn(480L, maxQueuedFrames)
+                            val measuredMs = queuedFrames / 48.0
+                            estimatedLatMs = estimatedLatMs * 0.8 + measuredMs * 0.2
                         }
                     }
-                } else {
-                    val effectiveTarget = if (syncEnabled.get()) playoutTargetMs else 120.0
-                    val hw = hwOffsetMs.get()
-                    val desired = (serverNow + estimatedLatMs + hw - timelineStartMs.get() - effectiveTarget) * 48.0
+                    outputLatencyMs = estimatedLatMs
 
-                    if (!locked.get()) {
-                        if (waitStartNs == 0L) waitStartNs = System.nanoTime()
-                        val readySample = buffer.hasSample(floor(desired).toLong())
-                        val timedOut = System.nanoTime() - waitStartNs >= 5_000_000_000L
-                        if (!readySample && !timedOut) {
-                            Arrays.fill(pcmOut, 0.toShort())
-                            if (uiTick++ % 20 == 0) {
-                                updateState {
-                                    copy(
-                                        locked = false,
-                                        outputLatencyMs = estimatedLatMs,
-                                        statusTitle = "正在同步对齐",
-                                        statusDetail = "等待对齐目标时间线（${effectiveTarget.roundToLong()} ms）后再出声…"
-                                    )
-                                }
-                            }
-                        } else {
-                            cursor = desired
-                            locked.set(true)
-                            cursor = buffer.read(cursor, 1.0, pcmOut, chunkFrames)
-                            val fade = min(chunkFrames, 240)
-                            for (i in 0 until fade) {
-                                val g = i.toFloat() / fade
-                                pcmOut[i * 2] = (pcmOut[i * 2] * g).toInt().toShort()
-                                pcmOut[i * 2 + 1] = (pcmOut[i * 2 + 1] * g).toInt().toShort()
-                            }
-                            alignmentErrorMs = 0.0
+                    val serverNow = clock.serverNowMs(localNowMs())
+                    val isPaused = paused.get()
+                    val isConn = connected.get()
+                    val framesRx = receivedFrames.get()
+
+                    if (!isConn || isPaused || serverNow == null || framesRx < 3) {
+                        Arrays.fill(pcmOut, 0.toShort())
+                        cursor = Double.NaN
+                        locked.set(false)
+                        waitStartNs = 0L
+                        alignmentErrorMs = null
+                        if (isConn && !isPaused && uiTick++ % 25 == 0) {
                             updateState {
                                 copy(
-                                    locked = true,
+                                    locked = false,
                                     outputLatencyMs = estimatedLatMs,
-                                    alignmentErrorMs = 0.0,
-                                    statusTitle = "正在收听（原生时间轴）",
-                                    statusDetail = "已锁定时钟时间线，息屏与后台稳定保活中。"
+                                    alignmentErrorMs = null,
+                                    statusTitle = "正在同步对齐",
+                                    statusDetail = if (serverNow == null) "正在同步主机单调时钟…" else "正在填充目标时间线缓冲…"
                                 )
                             }
                         }
                     } else {
-                        val snap = abs(desired - cursor) > 48000.0 * 0.15
-                        val step = if (snap) {
-                            cursor = desired
-                            1.0
-                        } else {
-                            1.0 + ((desired - cursor) / 24000.0).coerceIn(-0.015, 0.015)
-                        }
-                        val errMs = (cursor - desired) / 48.0
-                        cursor = buffer.read(cursor, step, pcmOut, chunkFrames)
-                        if (snap) {
-                            val fade = min(chunkFrames, 240)
-                            for (i in 0 until fade) {
-                                val g = i.toFloat() / fade
-                                pcmOut[i * 2] = (pcmOut[i * 2] * g).toInt().toShort()
-                                pcmOut[i * 2 + 1] = (pcmOut[i * 2 + 1] * g).toInt().toShort()
+                        val effectiveTarget = if (syncEnabled.get()) playoutTargetMs else 120.0
+                        val hw = hwOffsetMs.get()
+                        val desired = (serverNow + estimatedLatMs + hw - timelineStartMs.get() - effectiveTarget) * 48.0
+
+                        if (!locked.get()) {
+                            if (waitStartNs == 0L) waitStartNs = System.nanoTime()
+                            val readySample = buffer.hasSample(floor(desired).toLong())
+                            val timedOut = System.nanoTime() - waitStartNs >= 5_000_000_000L
+                            if (!readySample && !timedOut) {
+                                Arrays.fill(pcmOut, 0.toShort())
+                                if (uiTick++ % 20 == 0) {
+                                    updateState {
+                                        copy(
+                                            locked = false,
+                                            outputLatencyMs = estimatedLatMs,
+                                            statusTitle = "正在同步对齐",
+                                            statusDetail = "等待对齐目标时间线（${effectiveTarget.roundToLong()} ms）后再出声…"
+                                        )
+                                    }
+                                }
+                            } else {
+                                cursor = desired
+                                locked.set(true)
+                                cursor = buffer.read(cursor, 1.0, pcmOut, chunkFrames)
+                                val fade = min(chunkFrames, 240)
+                                for (i in 0 until fade) {
+                                    val g = i.toFloat() / fade
+                                    pcmOut[i * 2] = (pcmOut[i * 2] * g).toInt().toShort()
+                                    pcmOut[i * 2 + 1] = (pcmOut[i * 2 + 1] * g).toInt().toShort()
+                                }
+                                alignmentErrorMs = 0.0
+                                updateState {
+                                    copy(
+                                        locked = true,
+                                        outputLatencyMs = estimatedLatMs,
+                                        alignmentErrorMs = 0.0,
+                                        statusTitle = "正在收听（原生时间轴）",
+                                        statusDetail = "已锁定时钟时间线，息屏与后台稳定保活中。"
+                                    )
+                                }
                             }
-                        }
-                        alignmentErrorMs = errMs
-                        if (uiTick++ % 25 == 0) {
-                            updateState {
-                                copy(
-                                    locked = true,
-                                    outputLatencyMs = estimatedLatMs,
-                                    alignmentErrorMs = errMs,
-                                    statusTitle = "正在收听（原生时间轴）",
-                                    statusDetail = String.format("已锁定同步 · 实时偏差 %+.1f ms · 目标 %.0f ms", errMs, effectiveTarget)
-                                )
+                        } else {
+                            val snap = abs(desired - cursor) > 48000.0 * 0.15
+                            val step = if (snap) {
+                                cursor = desired
+                                1.0
+                            } else {
+                                1.0 + ((desired - cursor) / 24000.0).coerceIn(-0.015, 0.015)
+                            }
+                            val errMs = (cursor - desired) / 48.0
+                            cursor = buffer.read(cursor, step, pcmOut, chunkFrames)
+                            if (snap) {
+                                val fade = min(chunkFrames, 240)
+                                for (i in 0 until fade) {
+                                    val g = i.toFloat() / fade
+                                    pcmOut[i * 2] = (pcmOut[i * 2] * g).toInt().toShort()
+                                    pcmOut[i * 2 + 1] = (pcmOut[i * 2 + 1] * g).toInt().toShort()
+                                }
+                            }
+                            alignmentErrorMs = errMs
+                            if (uiTick++ % 25 == 0) {
+                                updateState {
+                                    copy(
+                                        locked = true,
+                                        outputLatencyMs = estimatedLatMs,
+                                        alignmentErrorMs = errMs,
+                                        statusTitle = "正在收听（原生时间轴）",
+                                        statusDetail = String.format("已锁定同步 · 实时偏差 %+.1f ms · 目标 %.0f ms", errMs, effectiveTarget)
+                                    )
+                                }
                             }
                         }
                     }
-                }
 
-                val written = track.write(pcmOut, 0, pcmOut.size)
-                if (written > 0) writtenFrames += written / 2
+                    val written = activeTrack.write(pcmOut, 0, pcmOut.size)
+                    if (written < 0) {
+                        shouldRetry = true
+                        break
+                    }
+                    if (written > 0) writtenFrames += written / 2
+                }
+            } catch (_: Throwable) {
+                shouldRetry = !stopped.get()
+            } finally {
+                locked.set(false)
+                track?.let {
+                    runCatching { it.stop() }
+                    runCatching { it.release() }
+                }
             }
-        } finally {
-            runCatching { track.stop() }
-            runCatching { track.release() }
+            if (shouldRetry && !stopped.get()) {
+                try { Thread.sleep(300) } catch (_: InterruptedException) { break }
+            }
         }
     }
 }
