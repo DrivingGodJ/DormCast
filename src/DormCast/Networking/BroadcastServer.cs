@@ -34,6 +34,7 @@ public sealed class BroadcastServer(BroadcastOptions options, LanInterface nic, 
     public NowPlayingInfo NowPlaying => _control.NowPlaying;
     public HostControlState HostControl => _control.ControlState;
     public string AddressStatus => _address.Status;
+    public bool FixedAddressAvailable => _address.IsAvailable;
     internal string JoinToken => _identity.Token;
     public string BaseUrl => $"http://{nic.Address}:{options.Port}";
     public string JoinUrl => $"http://{_identity.HostName}:{options.Port}/#join={_identity.Token}";
@@ -66,7 +67,7 @@ public sealed class BroadcastServer(BroadcastOptions options, LanInterface nic, 
         _app.UseWebSockets(new WebSocketOptions { KeepAliveInterval = TimeSpan.FromSeconds(15), KeepAliveTimeout = TimeSpan.FromSeconds(45) });
         _app.Run(HandleAsync);
         await _app.StartAsync(_stop.Token).ConfigureAwait(false);
-        _address.Start(nic, _identity, options.Port, options.Name);
+        await _address.StartAndVerifyAsync(nic, _identity, options.Port, options.Name, _stop.Token).ConfigureAwait(false);
         _control.StateChanged += OnHostStateChanged;
         _control.Start();
         audio.FrameReady += FanOut;

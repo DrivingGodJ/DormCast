@@ -56,7 +56,9 @@ public sealed partial class MainWindow
     readonly ComboBox _nic = new() { Header = "局域网卡", HorizontalAlignment = HorizontalAlignment.Stretch };
     readonly NumberBox _port = new() { Header = "端口", Minimum = 1024, Maximum = 65535, SpinButtonPlacementMode = NumberBoxSpinButtonPlacementMode.Compact };
     readonly Slider _slider = new() { Minimum = 0, Maximum = 100, StepFrequency = 1, IsEnabled = false };
-    readonly RadioButtons _joinMode = new() { MaxColumns = 2, Items = { "mDNS", "IPv4" }, SelectedIndex = 0, IsEnabled = false };
+    readonly RadioButton _joinModeMdns = new() { Content = "固定地址" };
+    readonly RadioButton _joinModeIpv4 = new() { Content = "IPv4" };
+    readonly RadioButtons _joinMode = new() { MaxColumns = 2, IsEnabled = false };
     readonly Button _start = ActionButton("开始广播", true);
     readonly Button _copy = ActionButton("复制链接");
     readonly Button _refresh = ActionButton("刷新网卡与设备");
@@ -155,6 +157,10 @@ public sealed partial class MainWindow
         Grid.SetRow(_nav, 1);
         _root.Children.Add(_nav);
 
+        _joinMode.Items.Add(_joinModeMdns);
+        _joinMode.Items.Add(_joinModeIpv4);
+        _joinMode.SelectedIndex = 0;
+
         var coverBox = BuildBroadcastPage();
         BuildReceivePage();
         BuildAboutPage();
@@ -221,8 +227,8 @@ public sealed partial class MainWindow
         Cell(downloadButtons, _downloadExe, 1);
 
         var downloadLinks = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 12, HorizontalAlignment = HorizontalAlignment.Center };
-        downloadLinks.Children.Add(WebLink("APK 直链", "https://github.com/DrivingGodJ/DormCast/releases/download/v0.9.0/DormCast-Receiver-0.9.0.apk"));
-        downloadLinks.Children.Add(WebLink("EXE 直链", "https://github.com/DrivingGodJ/DormCast/releases/download/v0.9.0/DormCast-0.9.0-Setup-x64.exe"));
+        downloadLinks.Children.Add(WebLink("APK 直链", "https://github.com/DrivingGodJ/DormCast/releases/download/v0.9.1/DormCast-Receiver-0.9.0.apk"));
+        downloadLinks.Children.Add(WebLink("EXE 直链", "https://github.com/DrivingGodJ/DormCast/releases/download/v0.9.1/DormCast-0.9.1-Setup-x64.exe"));
         downloadLinks.Children.Add(WebLink("全部版本", "https://github.com/DrivingGodJ/DormCast/releases/latest"));
 
         var qrCard = Card(Stack(

@@ -1,4 +1,6 @@
+using System.Diagnostics;
 using System.Net;
+using System.Net.Sockets;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -68,6 +70,58 @@ static class FeatureChecks
         Check(BroadcastVolumeLink.NetworkGain(0.7f, true) == 0 && BroadcastVolumeLink.NetworkGain(0, false) == 0 && BroadcastVolumeLink.NetworkGain(float.NaN, false) == 0 && BroadcastVolumeLink.NetworkGain(2, false) == 1, "network mute and gain bounds prevent unintended amplification");
         Directory.CreateDirectory("test-results/v0.5"); File.WriteAllText("test-results/v0.5/stable-delay.json", JsonSerializer.Serialize(trace));
         await UpdateChecks();
+        await MdnsAvailabilityChecks();
+    }
+    static async Task MdnsAvailabilityChecks()
+    {
+        var bogusNic = new LanInterface("non-existent-mdns-nic", "Unreachable NIC", IPAddress.Parse("192.0.2.1"), IPAddress.Parse("255.255.255.0"), false, false);
+        var bogusIdentity = new JoinIdentity("dormcast-deadbeef12345678.local", new string('c', 64));
+        using (var badPub = new StableAddressPublisher())
+        {
+            var swBad = Stopwatch.StartNew();
+            var ok = await badPub.StartAndVerifyAsync(bogusNic, bogusIdentity, 18098, "宿舍之音");
+            Check(!ok && !badPub.IsAvailable && badPub.Status.Contains("IPv4"), $"unreachable NIC cleanly marks fixed address unavailable in {swBad.ElapsedMilliseconds}ms ({badPub.Status})");
+        }
+
+        var nic = LanInterface.Discover().FirstOrDefault();
+        if (nic != null)
+        {
+            var probeSw = Stopwatch.StartNew();
+            await using var host = new BroadcastHost();
+            await host.StartAsync(new BroadcastOptions(Name: "宿舍之音", Port: 18096), nic);
+            var startMs = probeSw.ElapsedMilliseconds;
+
+            using var diagDoc = JsonDocument.Parse(host.Diagnostics());
+            var diagAvailable = diagDoc.RootElement.GetProperty("fixedAddressAvailable").GetBoolean();
+            Check(diagAvailable == host.FixedAddressAvailable, $"BroadcastHost Diagnostics exposes matching fixedAddressAvailable={host.FixedAddressAvailable} (start+probe {startMs}ms, status={host.AddressStatus})");
+
+            var fixedHost = new Uri(host.JoinUrl!).Host;
+            var actualResolved = false;
+            try
+            {
+                using var dnsCts = new CancellationTokenSource(1200);
+                var addrs = await Dns.GetHostAddressesAsync(fixedHost, AddressFamily.InterNetwork, dnsCts.Token);
+                actualResolved = addrs.Any(a => a.Equals(nic.Address));
+            }
+            catch { }
+            Check(host.FixedAddressAvailable == actualResolved, $"BroadcastHost.FixedAddressAvailable ({host.FixedAddressAvailable}) matches live OS IPv4 mDNS resolution ({actualResolved}) for {fixedHost} -> {nic.Address}");
+
+            if (host.FixedAddressAvailable)
+            {
+                using var discovery = new LanHostDiscovery();
+                var foundRoom = new TaskCompletionSource<DiscoveredLanHost>(TaskCreationOptions.RunContinuationsAsynchronously);
+                discovery.Changed += hosts =>
+                {
+                    var match = hosts.FirstOrDefault(h => h.Port == 18096 && h.HostName.Equals(fixedHost, StringComparison.OrdinalIgnoreCase) && h.FriendlyName == "宿舍之音");
+                    if (match != null) foundRoom.TrySetResult(match);
+                };
+                discovery.Start();
+                var completed = await Task.WhenAny(foundRoom.Task, Task.Delay(1500));
+                Check(completed == foundRoom.Task, "LanHostDiscovery discovers Chinese room name '宿舍之音' via ASCII-safe mDNS TXT");
+            }
+
+            await host.StopAsync();
+        }
     }
     static async Task UpdateChecks()
     {
@@ -91,7 +145,7 @@ static class FeatureChecks
         Check(normField.Importance == UpdateImportance.Normal && !normField.IsImportant, "JSON importance=normal classifies as Normal");
         Check(impComment.IsImportant && impBracket.IsImportant && impCnBracket.IsImportant, "Release body markers classify as Important");
         var appVer = DormCast.Hosting.BroadcastHost.AppVersion;
-        Check(appVer.Revision == -1 && appVer >= new Version(0, 9, 0), $"assembly AppVersion is normalized 3-part version ({appVer})");
+        Check(appVer.Revision == -1 && appVer >= new Version(0, 9, 1), $"assembly AppVersion is normalized 3-part version ({appVer})");
         var selfRelease = JsonSerializer.Serialize(new { draft = false, prerelease = false, tag_name = $"v{appVer}", body = "Self", assets = new[] { new { name = $"DormCast-{appVer}-Setup-x64.exe", size = payload.Length, browser_download_url = $"https://github.com/DrivingGodJ/DormCast/releases/download/v{appVer}/DormCast-{appVer}-Setup-x64.exe", digest = "sha256:" + digest } } });
         Check(GitHubReleaseClient.Parse(Encoding.UTF8.GetBytes(selfRelease), appVer) == null, "current release does not prompt to update to itself");
         Check(GitHubReleaseClient.Parse(Encoding.UTF8.GetBytes(Release(prerelease: true)), new Version(0, 4, 0)) == null, "automatic updater ignores prereleases");

@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using System.Net;
 using System.Net.Sockets;
+using System.Text;
 using DormCast.Hosting;
 using Makaretu.Dns;
 
@@ -126,14 +127,20 @@ public sealed class LanHostDiscovery : IDisposable
                     {
                         foreach (var entry in txt.Strings)
                         {
-                            if (entry.StartsWith("name=", StringComparison.OrdinalIgnoreCase))
+                            string? roomName = null;
+                            if (entry.StartsWith("name_b64=", StringComparison.OrdinalIgnoreCase))
                             {
-                                var roomName = entry[5..].Trim();
-                                if (!string.IsNullOrEmpty(roomName))
-                                {
-                                    _names[instance] = roomName;
-                                    dirty |= TryMaterialize(instance);
-                                }
+                                try { roomName = Encoding.UTF8.GetString(Convert.FromBase64String(entry[9..].Trim())).Trim(); }
+                                catch (FormatException) { }
+                            }
+                            else if (entry.StartsWith("name=", StringComparison.OrdinalIgnoreCase))
+                            {
+                                roomName = entry[5..].Trim();
+                            }
+                            if (!string.IsNullOrEmpty(roomName))
+                            {
+                                _names[instance] = roomName;
+                                dirty |= TryMaterialize(instance);
                                 break;
                             }
                         }

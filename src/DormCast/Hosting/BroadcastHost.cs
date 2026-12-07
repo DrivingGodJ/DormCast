@@ -18,6 +18,7 @@ public sealed class BroadcastHost : IAsyncDisposable
     public string? JoinUrl => _server?.JoinUrl;
     public string? IpJoinUrl => _server?.IpJoinUrl;
     public string AddressStatus => _server?.AddressStatus ?? "尚未广播";
+    public bool FixedAddressAvailable => _server?.FixedAddressAvailable ?? false;
     public NowPlayingInfo NowPlaying => _server?.NowPlaying ?? NowPlayingInfo.Empty;
     public HostControlState? HostControl => _server?.HostControl;
     public string DeviceName => _audio?.DeviceName ?? "开始广播后连接默认输出设备";
@@ -97,7 +98,7 @@ public sealed class BroadcastHost : IAsyncDisposable
     public string Diagnostics() => JsonSerializer.Serialize(new
     {
         version = AppVersion.ToString(), utc = DateTimeOffset.UtcNow, running = Running,
-        endpoint = _server?.BaseUrl, fixedHost = JoinIdentity.Persistent.HostName, addressStatus = AddressStatus, nowPlaying = NowPlaying, hostControl = HostControl,
+        endpoint = _server?.BaseUrl, fixedHost = JoinIdentity.Persistent.HostName, fixedAddressAvailable = FixedAddressAvailable, addressStatus = AddressStatus, nowPlaying = NowPlaying, hostControl = HostControl,
         audio = _audio?.Snapshot(), clients = Clients, synchronization = SyncState, hostPlayback = _monitor?.Snapshot(),
         latencyNote = "RTT / jitter / jitterBuffer are not measured acoustic end-to-end latency."
     }, new JsonSerializerOptions { WriteIndented = true });

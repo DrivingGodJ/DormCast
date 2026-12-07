@@ -74,7 +74,7 @@ public sealed partial class MainWindow : Window
 
         _start.Click += async (_, _) => { if (_host.Running) await StopAsync(); else await StartAsync(); };
         _copy.Click += (_, _) => Copy(DisplayedJoinUrl);
-        _joinMode.SelectionChanged += async (_, e) => { if (e.AddedItems.Count > 0) await SwitchJoinModeAsync(Equals(e.AddedItems[0], _joinMode.Items[1])); };
+        _joinMode.SelectionChanged += async (_, e) => { if (!_syncingJoinMode && e.AddedItems.Count > 0) await SwitchJoinModeAsync(ReferenceEquals(e.AddedItems[0], _joinModeIpv4)); };
         _refresh.Click += async (_, _) => await RefreshNetworkAsync();
         _update.Click += async (_, _) => await CheckUpdateAsync();
         _aboutInstallUpdateBtn.Click += async (_, _) => { if (_pendingUpdate != null) await ShowDiscoveredUpdateAsync(_pendingUpdate); };
@@ -266,7 +266,7 @@ public sealed partial class MainWindow : Window
         _port.IsEnabled = canEditBroadcast;
         _refresh.IsEnabled = canEditBroadcast;
         _driverHelp.IsEnabled = canEditBroadcast;
-        _joinMode.IsEnabled = !broadcastLocked && !_busy && _host.Running;
+        SyncJoinModeAvailability();
         _copy.IsEnabled = !broadcastLocked && !_busy && _host.Running;
         _downloadApk.IsEnabled = !broadcastLocked && !_downloadingAsset;
         _downloadExe.IsEnabled = !broadcastLocked && !_downloadingAsset;
@@ -427,12 +427,14 @@ public sealed partial class MainWindow : Window
             options.Validate();
             await Task.Run(async () => { options.Save(); await _host.StartAsync(options, nic); });
             _options = options;
-            _useIpv4Join = false;
-            _joinMode.SelectedIndex = 0;
+            var fixedOk = _host.FixedAddressAvailable;
+            _useIpv4Join = !fixedOk;
+            SetJoinModeSelection(_useIpv4Join);
+            SyncJoinModeAvailability();
             await RefreshJoinAsync();
             _tray.SetBroadcasting(true);
             _state.Text = "● 正在广播";
-            _detail.Text = "广播已开始";
+            _detail.Text = fixedOk ? "广播已开始" : "固定地址不可用，已自动切换 IPv4";
         }
         catch (Exception ex) { _detail.Text = $"无法开始广播：{ex.Message}"; AppLog.Write("Start failed", ex); }
         finally { SetBusy(false); }
@@ -509,6 +511,7 @@ public sealed partial class MainWindow : Window
                     SetText(_listeners, $"{snapshot.count} 台");
                     SetText(_sync, $"{snapshot.sync?.TargetMs:0} ms");
                     SetText(_network, snapshot.address);
+                    SyncJoinModeAvailability();
                     PresentClients(snapshot.rows);
                 }
             }
