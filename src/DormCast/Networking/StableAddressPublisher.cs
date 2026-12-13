@@ -294,8 +294,9 @@ public sealed class StableAddressPublisher : IDisposable
             var response = responder.ResolveAsync(request).GetAwaiter().GetResult();
             if (response.Answers.Count == 0) return;
             if (response.Answers.All(r => r.Name == ServiceDiscovery.ServiceName)) response.AdditionalRecords.Clear();
-            // Legacy unicast replies cap TTL in place. Do not mutate the shared room records.
-            if (e.IsLegacyUnicast) response = response.Clone<Message>();
+            // SendAnswer caps legacy TTLs in place. Makaretu's Message.Clone reads back
+            // into the original lists, so parse into a new message to isolate the catalog.
+            if (e.IsLegacyUnicast) response = (Message)new Message().Read(response.ToByteArray());
             multicast.SendAnswer(response, e, checkDuplicate: false);
             if (response.Answers.Any(r => r is ARecord)) _answeredHostQuery = true;
         }

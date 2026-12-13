@@ -1,4 +1,6 @@
 using System.Buffers.Binary;
+using System.Net;
+using System.Net.Sockets;
 using System.Net.WebSockets;
 using System.Text.Json;
 using Concentus;
@@ -78,6 +80,29 @@ static class MultiListenerChecks
         }
     }
 
+    static async Task QueryFromEphemeralPortAsync(LanInterface nic, DomainName service, DomainName instance, ushort id, CancellationToken ct)
+    {
+        using var udp = new UdpClient(new IPEndPoint(nic.Address, 0));
+        udp.Client.SetSocketOption(SocketOptionLevel.IP, SocketOptionName.MulticastInterface, nic.Address.GetAddressBytes());
+        var query = new Message { Id = id };
+        query.Questions.Add(new Question { Name = service, Type = DnsType.PTR, Class = DnsClass.IN });
+        await udp.SendAsync(query.ToByteArray(), new IPEndPoint(IPAddress.Parse("224.0.0.251"), 5353), ct);
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        timeout.CancelAfter(TimeSpan.FromSeconds(1));
+        while (true)
+        {
+            var packet = await udp.ReceiveAsync(timeout.Token);
+            if (!packet.RemoteEndPoint.Address.Equals(nic.Address)) continue;
+            var reply = new Message();
+            reply.Read(packet.Buffer);
+            if (!reply.QR || reply.Id != id || !reply.Answers.OfType<PTRRecord>().Any(r => r.DomainName == instance)) continue;
+            Check(reply.Answers.Count == 1 && reply.AdditionalRecords.Count == 3 &&
+                reply.Answers.Concat(reply.AdditionalRecords).All(r => r.TTL == TimeSpan.FromSeconds(10)),
+                $"legacy client {id} receives a single short-lived copy of each room record");
+            return;
+        }
+    }
+
     static async Task CheckDiscoveryAsync(LanInterface nic, Uri alias, CancellationToken ct)
     {
         // Query after both startup announcements, while the first listeners are still connected.
@@ -86,6 +111,7 @@ static class MultiListenerChecks
         mdns.Start();
         var service = new DomainName("_http._tcp.local");
         var instance = new DomainName($"{alias.Host.Split('.')[0]}-{alias.Port}._http._tcp.local");
+        await Task.WhenAll(Enumerable.Range(1, 5).Select(id => QueryFromEphemeralPortAsync(nic, service, instance, (ushort)id, ct)));
         foreach (var type in new[] { DnsType.PTR, DnsType.SRV, DnsType.TXT, DnsType.A })
         {
             var name = type == DnsType.PTR ? service : type == DnsType.A ? new DomainName(alias.Host) : instance;
@@ -94,8 +120,9 @@ static class MultiListenerChecks
                 var reply = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
                 void OnAnswer(object? sender, MessageEventArgs e)
                 {
-                    var records = e.Message.Answers.Concat(e.Message.AdditionalRecords).Where(r => r.TTL > TimeSpan.Zero).ToArray();
-                    if (!e.Message.Answers.Any(r => r.Name == name && r.Type == type)) return;
+                    var records = e.Message.Answers.Concat(e.Message.AdditionalRecords).ToArray();
+                    if (!e.Message.Answers.Any(r => r.Name == name && r.Type == type) ||
+                        !records.All(r => r.TTL == TimeSpan.FromSeconds(120))) return;
                     if (type == DnsType.PTR && !records.OfType<PTRRecord>().Any(r => r.DomainName == instance)) return;
                     if (type is DnsType.PTR or DnsType.SRV &&
                         !records.OfType<SRVRecord>().Any(r => r.Name == instance && r.Port == alias.Port && r.Target.ToString() == alias.Host)) return;
