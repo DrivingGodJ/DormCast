@@ -227,8 +227,8 @@ public sealed partial class MainWindow
         Cell(downloadButtons, _downloadExe, 1);
 
         var downloadLinks = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 12, HorizontalAlignment = HorizontalAlignment.Center };
-        downloadLinks.Children.Add(WebLink("APK 直链", "https://github.com/DrivingGodJ/DormCast/releases/download/v0.9.1/DormCast-Receiver-0.9.0.apk"));
-        downloadLinks.Children.Add(WebLink("EXE 直链", "https://github.com/DrivingGodJ/DormCast/releases/download/v0.9.1/DormCast-0.9.1-Setup-x64.exe"));
+        downloadLinks.Children.Add(WebLink("APK 直链", "https://github.com/DrivingGodJ/DormCast/releases/download/v0.9.2/DormCast-Receiver-0.9.0.apk"));
+        downloadLinks.Children.Add(WebLink("EXE 直链", "https://github.com/DrivingGodJ/DormCast/releases/download/v0.9.2/DormCast-0.9.2-Setup-x64.exe"));
         downloadLinks.Children.Add(WebLink("全部版本", "https://github.com/DrivingGodJ/DormCast/releases/latest"));
 
         var qrCard = Card(Stack(
