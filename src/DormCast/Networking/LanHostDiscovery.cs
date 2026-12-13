@@ -36,7 +36,8 @@ public sealed class LanHostDiscovery : IDisposable
             if (_disposed || _multicast != null) return;
             try
             {
-                _multicast = new MulticastService { UseIpv6 = false };
+                // Refresh clears our cache, so even a byte-identical reply is needed again.
+                _multicast = new MulticastService { UseIpv6 = false, IgnoreDuplicateMessages = false };
                 _discovery = new ServiceDiscovery(_multicast);
                 _discovery.ServiceInstanceDiscovered += (_, e) => HandleInstanceDiscovered(e);
                 _multicast.AnswerReceived += (_, e) => HandleAnswerReceived(e.Message);
@@ -64,7 +65,7 @@ public sealed class LanHostDiscovery : IDisposable
             try { _discovery?.QueryServiceInstances("_http._tcp"); }
             catch (Exception ex) { AppLog.Write("LAN mDNS discovery refresh", ex); }
         }
-        Changed?.Invoke([]);
+        Changed?.Invoke(Hosts);
     }
 
     void HandleInstanceDiscovered(ServiceInstanceDiscoveryEventArgs e)
@@ -72,12 +73,15 @@ public sealed class LanHostDiscovery : IDisposable
         var fullName = e.ServiceInstanceName.ToString().TrimEnd('.');
         var instance = fullName.Split('.')[0];
         if (!instance.StartsWith("dormcast-", StringComparison.OrdinalIgnoreCase)) return;
-        ProcessMessage(e.Message);
+        // AnswerReceived processes the records. Only request missing information:
+        // a complete browse reply already contains the target, port and TXT data.
+        var records = e.Message.Answers.Concat(e.Message.AdditionalRecords);
         try
         {
-            _multicast?.SendQuery(e.ServiceInstanceName, type: DnsType.SRV);
-            _multicast?.SendQuery(e.ServiceInstanceName, type: DnsType.TXT);
-            _multicast?.SendQuery(e.ServiceInstanceName, type: DnsType.A);
+            if (!records.OfType<SRVRecord>().Any(r => r.Name == e.ServiceInstanceName))
+                _multicast?.SendQuery(e.ServiceInstanceName, type: DnsType.SRV);
+            if (!records.OfType<TXTRecord>().Any(r => r.Name == e.ServiceInstanceName))
+                _multicast?.SendQuery(e.ServiceInstanceName, type: DnsType.TXT);
         }
         catch { }
     }
@@ -107,7 +111,8 @@ public sealed class LanHostDiscovery : IDisposable
                         var target = srv.Target.ToString().TrimEnd('.');
                         _srvs[instance] = (target, srv.Port);
                         dirty |= TryMaterialize(instance);
-                        if (!_addrs.ContainsKey(target))
+                        if (!_addrs.ContainsKey(target) && !message.Answers.Concat(message.AdditionalRecords)
+                            .OfType<ARecord>().Any(r => r.Name == srv.Target))
                         {
                             try { _multicast?.SendQuery(srv.Target, type: DnsType.A); } catch { }
                         }

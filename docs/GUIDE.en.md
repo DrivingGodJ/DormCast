@@ -4,7 +4,7 @@
 
 ## Installation
 
-Requires Windows 10 22H2 or Windows 11 x64. Install `DormCast-0.9.1-Setup-x64.exe` from Releases for the current user. The installer automatically checks for VB-CABLE: if missing, it requires installing the virtual audio driver (with UAC elevation); if already installed, it skips driver setup automatically. Uninstalling DormCast also uninstalls VB-CABLE alongside the app. The portable ZIP also works when fully extracted; copying only the EXE does not. The installer is not code-signed.
+Requires Windows 10 22H2 or Windows 11 x64. Install `DormCast-0.9.2-Setup-x64.exe` from Releases for the current user. The installer automatically checks for VB-CABLE: if missing, it requires installing the virtual audio driver (with UAC elevation); if already installed, it skips driver setup automatically. Uninstalling DormCast also uninstalls VB-CABLE alongside the app. The portable ZIP also works when fully extracted; copying only the EXE does not. The installer is not code-signed.
 
 The left side uses a native collapsible Windows 11 navigation rail with three pages: **Broadcast**, **Receive**, and **About**. Windows and Android native clients use the native timeline sync engine for tighter sync and stronger background stability; iOS continues using the browser WebRTC receiver. Broadcast and Receive are mutually exclusive—broadcasting locks the Receive page, and receiving locks the Broadcast page.
 
@@ -23,6 +23,8 @@ On the **Broadcast** page, everyday settings stay concise with three options: **
 On the **Receive** page, Windows and Android native receivers discover broadcasts automatically via mDNS with the host's friendly room name and join directly with one click—no QR/token verification or saved-room list needed. Manual `host:port` / `http://host:port` entry and QR scanning are also supported. Browser clients (including iOS) scan the QR code or open the full link; the main button controls local listening while the Host Remote Control panel manages play/pause, track navigation, mute, and host volume. Closing the window hides it to the tray; left-click restores it and the context menu stops or exits.
 
 In virtual-cable host playback mode, the Windows default endpoint volume, physical speaker volume and app slider are linked in both directions. Network amplitude follows the shared Windows volume percentage, avoiding excessive attenuation from the dB curve of a particular PC speaker. At 100% it keeps the original amplitude, and mute produces zero. Background listeners follow without JavaScript control messages. A separate unscaled local packet avoids applying the master attenuation twice on the host. Mute is linked too. There is no website volume slider; phone hardware volume remains independent, and this does not equalize acoustic loudness across different speakers. Remote volume changes follow the current playback delay. Direct physical-loopback mode retains normal capture behavior.
+
+Multiple Android devices can join the same room together or one at a time. If a device cannot find the room, refresh its room list. If the room is still missing, select **IPv4** above the QR code on the PC and scan it with that device. Existing listeners can keep playing while the broadcast stays live.
 
 ## Persistent links and networking
 

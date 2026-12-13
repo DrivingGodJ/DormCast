@@ -35,6 +35,7 @@ if (args.Contains("--dual-join-check")) { await DualJoinChecks.RunAsync(); retur
 if (args.Contains("--remote-control-check")) { await RemoteControlChecks.RunAsync(); return; }
 if (args.Contains("--cover-theme-check")) { await CoverThemeChecks.RunAsync(); return; }
 if (args.Contains("--timeline-stream-check")) { await TimelineStreamChecks.RunAsync(); return; }
+if (args.Contains("--multi-listener-check")) { await MultiListenerChecks.RunAsync(); return; }
 if (args.Contains("--serve-cover-demo"))
 {
     var pIdx = Array.IndexOf(args, "--port");
@@ -129,6 +130,7 @@ var ring = new PcmRing(8);
 await FeatureChecks.RunAsync();
 await RemoteControlChecks.RunAsync();
 await CoverThemeChecks.RunAsync();
+if (LanInterface.Discover().Count > 0) await MultiListenerChecks.RunAsync();
 Check(NowPlayingService.ImageType(new byte[] { 0xff, 0xd8, 0xff, 0 }) == "image/jpeg" && NowPlayingService.ImageType("<svg onload='bad'>"u8) == null, "cover sniffer rejects active SVG" );
 var history = new TimelinePcmBuffer(8); history.Write(100, [0, 10, 2, 12, 4, 14]);
 var interpolated = new float[4]; history.Read(100.5, 1, interpolated);

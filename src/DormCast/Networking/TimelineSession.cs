@@ -23,7 +23,7 @@ public sealed class TimelineSession(WebSocket socket, BroadcastServer server) : 
     readonly CancellationTokenSource _stop = new();
     int _signalPending;
     JsonElement? _metrics;
-    bool _authenticated;
+    volatile bool _authenticated;
     double? _baseLatency;
     double? _metricsAt, _measuredAt;
     long _sentFrames, _droppedFrames;
@@ -111,11 +111,10 @@ public sealed class TimelineSession(WebSocket socket, BroadcastServer server) : 
             Name = hello.TryGetProperty("name", out var name)
                 ? new string((name.GetString() ?? "原生客户端").Where(c => !char.IsControl(c)).Take(80).ToArray())
                 : "原生客户端";
-            _authenticated = true;
-            writer = WriteLoopAsync(ct);
-
+            // The broadcast may already be sending frames to other listeners. Finish this
+            // handshake before exposing the session to audio or host-state fan-out.
             var initialSync = server.Synchronization.GetState(server.NowMs);
-            SendControl(new
+            await SendControlMessageAsync(new
             {
                 type = "welcome",
                 protocol = "timeline-v1",
@@ -133,8 +132,9 @@ public sealed class TimelineSession(WebSocket socket, BroadcastServer server) : 
                 timelineStartMs = AudioEngine.TimelineStartMs,
                 nowPlaying = server.NowPlaying,
                 hostControl = server.HostControl
-            });
-
+            }, authTimeout.Token).ConfigureAwait(false);
+            _authenticated = true;
+            writer = WriteLoopAsync(ct);
             heartbeat = HeartbeatAsync(ct);
             while (!ct.IsCancellationRequested && socket.State == WebSocketState.Open)
             {

@@ -5,6 +5,7 @@ using System.Net.Sockets;
 using System.Text;
 using DormCast.Hosting;
 using Makaretu.Dns;
+using Makaretu.Dns.Resolving;
 
 namespace DormCast.Networking;
 
@@ -13,17 +14,13 @@ public sealed class StableAddressPublisher : IDisposable
     static readonly TimeSpan RecordTtl = TimeSpan.FromSeconds(120);
     static readonly TimeSpan ProbeBudget = TimeSpan.FromMilliseconds(1500);
     static readonly TimeSpan FollowUpAnnounceDelay = TimeSpan.FromMilliseconds(400);
-    static readonly DomainName ServiceType = new("_http._tcp.local");
-    static readonly DomainName ServicesEnumeration = new("_services._dns-sd._udp.local");
 
     readonly object _gate = new();
     MulticastService? _multicast;
-    ServiceDiscovery? _discovery;
+    NameServer? _responder;
     ServiceProfile? _profile;
     CancellationTokenSource? _disposeCts;
     LanInterface? _nic;
-    DomainName? _canonicalHost;
-    string _canonicalHostText = "";
     volatile bool _answeredHostQuery;
     bool _disposed;
 
@@ -64,24 +61,21 @@ public sealed class StableAddressPublisher : IDisposable
                 UseIpv6 = false,
                 IgnoreDuplicateMessages = false
             };
-            var discovery = new ServiceDiscovery(multicast);
+            var responder = BuildResponder(profile);
             disposeCts = new CancellationTokenSource();
 
             lock (_gate)
             {
                 if (_disposed)
                 {
-                    discovery.Dispose();
                     multicast.Dispose();
                     disposeCts.Dispose();
                     return false;
                 }
                 _nic = nic;
-                _canonicalHost = canonicalHost;
-                _canonicalHostText = canonicalHostText;
                 _profile = profile;
                 _multicast = multicast;
-                _discovery = discovery;
+                _responder = responder;
                 _disposeCts = disposeCts;
             }
 
@@ -109,7 +103,6 @@ public sealed class StableAddressPublisher : IDisposable
             multicast.NetworkInterfaceDiscovered += OnNetworkInterfaceDiscovered;
 
             multicast.Start();
-            discovery.Advertise(profile);
             SendAnnouncement();
             TrySendProbeQuery(multicast, canonicalHost);
 
@@ -255,73 +248,56 @@ public sealed class StableAddressPublisher : IDisposable
         return cut > 0 ? Convert.ToBase64String(utf8, 0, cut) : "";
     }
 
+    // ServiceDiscovery.OnQuery consumes the QU bit and suppresses identical outgoing
+    // answers across listeners. Use one responder and keep the library's DNS-SD lookup.
+    static NameServer BuildResponder(ServiceProfile profile)
+    {
+        var catalog = new Catalog();
+        catalog.Add(new PTRRecord { Name = ServiceDiscovery.ServiceName, DomainName = profile.QualifiedServiceName, TTL = RecordTtl }, authoritative: true);
+        catalog.Add(ServicePointer(profile, RecordTtl), authoritative: true);
+        foreach (var record in profile.Resources) catalog.Add(record, authoritative: true);
+        catalog.IncludeReverseLookupRecords();
+        return new NameServer { Catalog = catalog, AnswerAllQuestions = true };
+    }
+
+    static PTRRecord ServicePointer(ServiceProfile profile, TimeSpan ttl) => new()
+    {
+        Name = profile.QualifiedServiceName,
+        DomainName = profile.FullyQualifiedName,
+        TTL = ttl
+    };
+
     void OnQueryReceived(object? sender, MessageEventArgs e)
     {
         MulticastService? multicast;
-        ServiceProfile? profile;
-        DomainName? canonicalHost;
-        string canonicalHostText;
-        IPAddress? address;
+        NameServer? responder;
         lock (_gate)
         {
-            if (_disposed || _multicast == null || _profile == null || _canonicalHost == null || _nic == null) return;
+            if (_disposed || _multicast == null || _responder == null || _nic == null ||
+                !ReferenceEquals(sender, _multicast) || !_nic.Contains(e.RemoteEndPoint.Address)) return;
             multicast = _multicast;
-            profile = _profile;
-            canonicalHost = _canonicalHost;
-            canonicalHostText = _canonicalHostText;
-            address = _nic.Address;
+            responder = _responder;
         }
 
         try
         {
-            var answerHostA = false;
-            var answerServiceQu = false;
-
+            var request = new Message();
             foreach (var question in e.Message.Questions)
             {
-                var rawClass = (ushort)question.Class;
-                var maskedClass = (DnsClass)(rawClass & 0x7FFF);
-                if (maskedClass is not (DnsClass.IN or DnsClass.ANY)) continue;
-
-                var qName = question.Name.ToString().TrimEnd('.');
-                if (qName.Equals(canonicalHostText, StringComparison.OrdinalIgnoreCase))
-                {
-                    // Answer A / ANY directly (including QU-bit 0x8001 queries that Makaretu's NameServer misses).
-                    // Never emit wrong/stale addresses for AAAA queries.
-                    if (question.Type is DnsType.A or DnsType.ANY)
-                        answerHostA = true;
-                }
-                else if ((rawClass & 0x8000) != 0)
-                {
-                    // Makaretu.Dns.Resolving.NameServer does not mask the RFC 6762 QU bit (0x8000),
-                    // so handle QU-flagged DNS-SD service discovery queries directly.
-                    if ((qName.Equals(ServiceType.ToString(), StringComparison.OrdinalIgnoreCase) && question.Type is DnsType.PTR or DnsType.ANY) ||
-                        (qName.Equals(ServicesEnumeration.ToString(), StringComparison.OrdinalIgnoreCase) && question.Type is DnsType.PTR or DnsType.ANY) ||
-                        (qName.Equals(profile.FullyQualifiedName.ToString().TrimEnd('.'), StringComparison.OrdinalIgnoreCase) && question.Type is DnsType.SRV or DnsType.TXT or DnsType.ANY))
-                    {
-                        answerServiceQu = true;
-                    }
-                }
+                if (!responder.Catalog.ContainsKey(question.Name)) continue;
+                var dnsClass = (DnsClass)((ushort)question.Class & 0x7fff);
+                if (dnsClass is not (DnsClass.IN or DnsClass.ANY)) continue;
+                request.Questions.Add(new Question { Name = question.Name, Type = question.Type, Class = dnsClass });
             }
+            if (request.Questions.Count == 0) return;
 
-            if (answerHostA)
-            {
-                var response = new Message { QR = true, AA = true };
-                response.Answers.Add(new ARecord
-                {
-                    Name = canonicalHost,
-                    Address = address,
-                    TTL = RecordTtl
-                });
-                multicast.SendAnswer(response, e, checkDuplicate: false);
-                _answeredHostQuery = true;
-            }
-
-            if (answerServiceQu)
-            {
-                var sdResponse = BuildAnnouncementMessage(profile, canonicalHost, address, RecordTtl);
-                multicast.SendAnswer(sdResponse, e, checkDuplicate: false);
-            }
+            var response = responder.ResolveAsync(request).GetAwaiter().GetResult();
+            if (response.Answers.Count == 0) return;
+            if (response.Answers.All(r => r.Name == ServiceDiscovery.ServiceName)) response.AdditionalRecords.Clear();
+            // Legacy unicast replies cap TTL in place. Do not mutate the shared room records.
+            if (e.IsLegacyUnicast) response = response.Clone<Message>();
+            multicast.SendAnswer(response, e, checkDuplicate: false);
+            if (response.Answers.Any(r => r is ARecord)) _answeredHostQuery = true;
         }
         catch (ObjectDisposedException) { }
         catch (Exception ex) { AppLog.Write("mDNS query answer failed", ex); }
@@ -343,47 +319,32 @@ public sealed class StableAddressPublisher : IDisposable
     {
         MulticastService? multicast;
         ServiceProfile? profile;
-        DomainName? canonicalHost;
-        IPAddress? address;
         lock (_gate)
         {
-            if (_disposed || _multicast == null || _profile == null || _canonicalHost == null || _nic == null) return;
+            if (_disposed || _multicast == null || _profile == null) return;
             multicast = _multicast;
             profile = _profile;
-            canonicalHost = _canonicalHost;
-            address = _nic.Address;
         }
 
         try
         {
-            var message = BuildAnnouncementMessage(profile, canonicalHost, address, RecordTtl);
+            var message = BuildAnnouncementMessage(profile, RecordTtl);
             multicast.SendAnswer(message, checkDuplicate: false);
         }
         catch (ObjectDisposedException) { }
         catch (Exception ex) { AppLog.Write("mDNS announce failed", ex); }
     }
 
-    static Message BuildAnnouncementMessage(ServiceProfile profile, DomainName canonicalHost, IPAddress address, TimeSpan ttl)
+    static Message BuildAnnouncementMessage(ServiceProfile profile, TimeSpan ttl)
     {
         var message = new Message { QR = true, AA = true };
-        message.Answers.Add(new PTRRecord
-        {
-            Name = profile.QualifiedServiceName,
-            DomainName = profile.FullyQualifiedName,
-            TTL = ttl
-        });
+        message.Answers.Add(ServicePointer(profile, ttl));
         foreach (var resource in profile.Resources)
         {
-            if (resource is ARecord)
-                continue;
-            message.Answers.Add(resource);
+            var record = (ResourceRecord)resource.Clone();
+            record.TTL = ttl;
+            message.Answers.Add(record);
         }
-        message.Answers.Add(new ARecord
-        {
-            Name = canonicalHost,
-            Address = address,
-            TTL = ttl
-        });
         return message;
     }
 
@@ -460,27 +421,19 @@ public sealed class StableAddressPublisher : IDisposable
     void StopInternal()
     {
         MulticastService? multicast;
-        ServiceDiscovery? discovery;
         ServiceProfile? profile;
         CancellationTokenSource? disposeCts;
-        DomainName? canonicalHost;
-        IPAddress? address;
 
         lock (_gate)
         {
             multicast = _multicast;
-            discovery = _discovery;
             profile = _profile;
             disposeCts = _disposeCts;
-            canonicalHost = _canonicalHost;
-            address = _nic?.Address;
 
             _multicast = null;
-            _discovery = null;
+            _responder = null;
             _profile = null;
             _disposeCts = null;
-            _canonicalHost = null;
-            _canonicalHostText = "";
             _nic = null;
         }
 
@@ -492,22 +445,17 @@ public sealed class StableAddressPublisher : IDisposable
             try { multicast.QueryReceived -= OnQueryReceived; } catch { }
             try { multicast.NetworkInterfaceDiscovered -= OnNetworkInterfaceDiscovered; } catch { }
 
-            if (canonicalHost != null && address != null)
+            if (profile != null)
             {
                 try
                 {
-                    var goodbye = new Message { QR = true, AA = true };
-                    goodbye.Answers.Add(new ARecord { Name = canonicalHost, Address = address, TTL = TimeSpan.Zero });
+                    var goodbye = BuildAnnouncementMessage(profile, TimeSpan.Zero);
                     multicast.SendAnswer(goodbye, checkDuplicate: false);
                 }
-                catch { }
+                catch (Exception ex) { AppLog.Write("mDNS unadvertise", ex); }
             }
         }
 
-        try { if (profile != null) discovery?.Unadvertise(profile); }
-        catch (Exception ex) { AppLog.Write("mDNS unadvertise", ex); }
-
-        try { discovery?.Dispose(); } catch { }
         try { multicast?.Dispose(); } catch { }
     }
 
