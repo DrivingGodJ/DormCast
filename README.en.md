@@ -11,6 +11,7 @@
     <img src="https://img.shields.io/github/v/release/DrivingGodJ/DormCast?style=for-the-badge&color=c9f37f&labelColor=18221b&label=Release" alt="Latest Release" />
   </a>
   <img src="https://img.shields.io/badge/Windows-10%2022H2%20%2F%2011%20x64-18221b?style=for-the-badge&labelColor=101612&color=2d4233" alt="Windows 10/11 x64" />
+  <img src="https://img.shields.io/badge/macOS-14%2B%20arm64%20%C2%B7%20Liquid%20Glass-18221b?style=for-the-badge&labelColor=101612&color=2d4233" alt="macOS 14+ arm64 Liquid Glass" />
   <img src="https://img.shields.io/badge/Audio-48kHz%20Opus%20%2F%20WebRTC-18221b?style=for-the-badge&labelColor=101612&color=2d4233" alt="48kHz Opus WebRTC" />
   <a href="LICENSE">
     <img src="https://img.shields.io/badge/License-MIT-c9f37f?style=for-the-badge&labelColor=18221b" alt="MIT License" />
@@ -18,7 +19,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/DrivingGodJ/DormCast/releases/latest"><strong>⬇️ Download Windows Installer</strong></a>
+  <a href="https://github.com/DrivingGodJ/DormCast/releases/latest"><strong>⬇️ Download Windows / macOS</strong></a>
   &nbsp;·&nbsp;
   <a href="docs/GUIDE.en.md"><strong>📖 User Guide</strong></a>
   &nbsp;·&nbsp;

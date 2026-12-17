@@ -11,3 +11,7 @@ docs/test-report.md
 docs/sync-test-report.md
 docs/features-test-report.md
 docs/winui-test-report.md
+.DS_Store
+**/.DS_Store
+macos/.build/
+macos/build/
