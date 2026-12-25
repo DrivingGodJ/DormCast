@@ -18,7 +18,10 @@ public sealed record NowPlayingInfo(
     bool CanPlay = false,
     bool CanPause = false,
     bool CanPrevious = false,
-    bool CanNext = false)
+    bool CanNext = false,
+    bool CanSeek = false,
+    bool PositionAvailable = false,
+    long PositionUpdatedAtUnixMs = 0)
 {
     public static NowPlayingInfo Empty { get; } = new("", "", "", "", false, null, 0, 0);
 }
@@ -34,6 +37,7 @@ public sealed class NowPlayingService : IAsyncDisposable
     readonly SemaphoreSlim _controlLock = new(1, 1);
     Task? _worker;
     GlobalSystemMediaTransportControlsSessionManager? _manager;
+    GlobalSystemMediaTransportControlsSession? _subscribedSession;
     string? _lastSourceId;
     NowPlayingInfo _current = NowPlayingInfo.Empty;
     CoverImage? _cover;
@@ -73,10 +77,15 @@ public sealed class NowPlayingService : IAsyncDisposable
         Volatile.Write(ref _manager, manager);
         return manager;
     }
-    public async Task<HostControlResult> ControlAsync(string action, CancellationToken ct = default)
+    public Task<HostControlResult> ControlAsync(string action, CancellationToken ct = default) =>
+        ControlAsync(action, null, ct);
+
+    public async Task<HostControlResult> ControlAsync(string action, double? positionSeconds, CancellationToken ct = default)
     {
-        if (action is not ("play" or "pause" or "toggle" or "previous" or "next"))
+        if (action is not ("play" or "pause" or "toggle" or "previous" or "next" or "seek"))
             return new(false, action, "不支持的播放控制指令");
+        if (action == "seek" && (positionSeconds is not { } reqSec || !double.IsFinite(reqSec) || reqSec < 0))
+            return new(false, action, "进度时间无效");
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(_stop.Token, ct);
         var token = linked.Token;
         if (!await _controlLock.WaitAsync(TimeSpan.FromSeconds(2), token).ConfigureAwait(false))
@@ -91,6 +100,44 @@ public sealed class NowPlayingService : IAsyncDisposable
             }
             catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
             catch (Exception ex) { AppLog.Write("Resolve Windows media session for control", ex); }
+
+            if (action == "seek")
+            {
+                if (session == null)
+                    return new(false, "seek", "主机当前没有支持进度控制的播放器");
+                Volatile.Write(ref _lastSourceId, session.SourceAppUserModelId);
+                var playback = session.GetPlaybackInfo();
+                var controls = playback.Controls;
+                var timeline = session.GetTimelineProperties();
+                var (effectiveStart, duration) = ResolveTimelineRange(timeline);
+                if (!controls.IsPlaybackPositionEnabled || duration <= 0.5)
+                    return new(false, "seek", "当前播放器不支持拖动进度");
+                var clampedSec = Math.Clamp(positionSeconds!.Value, 0, duration);
+                var targetTicks = effectiveStart.Ticks + (long)Math.Round(clampedSec * TimeSpan.TicksPerSecond);
+                bool seekOk = false;
+                try
+                {
+                    seekOk = await session.TryChangePlaybackPositionAsync(targetTicks).AsTask(token).WaitAsync(TimeSpan.FromSeconds(3), token).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
+                catch (Exception ex) { AppLog.Write("Windows media control (seek)", ex); }
+                if (seekOk)
+                {
+                    var cur = Current;
+                    if (cur.HasSession && cur.PositionAvailable)
+                    {
+                        var updated = cur with
+                        {
+                            PositionSeconds = clampedSec,
+                            PositionUpdatedAtUnixMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()
+                        };
+                        Volatile.Write(ref _current, updated);
+                    }
+                    ScheduleFollowUpRefresh();
+                    return new(true, "seek");
+                }
+                return new(false, "seek", "当前播放器不支持拖动进度");
+            }
 
             if (session != null)
             {
@@ -138,12 +185,15 @@ public sealed class NowPlayingService : IAsyncDisposable
                     ScheduleFollowUpRefresh();
                     return new(true, action);
                 }
-                // Only fall back to global media key when play/pause direction matches current state.
+                // Only fall back to global media key when session capabilities and play/pause direction allow it.
                 var canFallbackKey = action switch
                 {
-                    "play" => !playing,
-                    "pause" => playing,
-                    _ => true
+                    "play" => !playing && (controls.IsPlayEnabled || controls.IsPlayPauseToggleEnabled),
+                    "pause" => playing && (controls.IsPauseEnabled || controls.IsPlayPauseToggleEnabled),
+                    "toggle" => controls.IsPlayPauseToggleEnabled || controls.IsPlayEnabled || controls.IsPauseEnabled,
+                    "previous" => controls.IsPreviousEnabled,
+                    "next" => controls.IsNextEnabled,
+                    _ => false
                 };
                 if (canFallbackKey && SendMediaKey(action))
                 {
@@ -179,18 +229,63 @@ public sealed class NowPlayingService : IAsyncDisposable
             catch (OperationCanceledException) { }
         });
     }
-    async Task PollAsync()
+    static (TimeSpan Start, double DurationSeconds) ResolveTimelineRange(GlobalSystemMediaTransportControlsSessionTimelineProperties timeline)
     {
+        var start = timeline.StartTime;
+        var end = timeline.EndTime;
+        if (end > start) return (start, (end - start).TotalSeconds);
+        if (end > TimeSpan.Zero) return (TimeSpan.Zero, end.TotalSeconds);
+        return (TimeSpan.Zero, 0);
+    }
+    void OnCurrentSessionChanged(GlobalSystemMediaTransportControlsSessionManager sender, CurrentSessionChangedEventArgs args) => TriggerRefresh();
+    void OnSessionTimelineChanged(GlobalSystemMediaTransportControlsSession sender, TimelinePropertiesChangedEventArgs args) => TriggerRefresh();
+    void OnSessionPlaybackChanged(GlobalSystemMediaTransportControlsSession sender, PlaybackInfoChangedEventArgs args) => TriggerRefresh();
+    void OnSessionMediaChanged(GlobalSystemMediaTransportControlsSession sender, MediaPropertiesChangedEventArgs args) => TriggerRefresh();
+    void AttachSession(GlobalSystemMediaTransportControlsSession? session)
+    {
+        if (Equals(_subscribedSession, session)) return;
+        DetachSession();
+        if (session == null) return;
         try
         {
-            var manager = await GetManagerAsync(_stop.Token).ConfigureAwait(false);
+            session.TimelinePropertiesChanged += OnSessionTimelineChanged;
+            session.PlaybackInfoChanged += OnSessionPlaybackChanged;
+            session.MediaPropertiesChanged += OnSessionMediaChanged;
+            _subscribedSession = session;
+        }
+        catch (Exception ex)
+        {
+            AppLog.Write("Subscribe Windows media session events", ex);
+            try { session.TimelinePropertiesChanged -= OnSessionTimelineChanged; } catch { }
+            try { session.PlaybackInfoChanged -= OnSessionPlaybackChanged; } catch { }
+            try { session.MediaPropertiesChanged -= OnSessionMediaChanged; } catch { }
+            _subscribedSession = null;
+        }
+    }
+    void DetachSession()
+    {
+        var previous = _subscribedSession;
+        _subscribedSession = null;
+        if (previous == null) return;
+        try { previous.TimelinePropertiesChanged -= OnSessionTimelineChanged; } catch { }
+        try { previous.PlaybackInfoChanged -= OnSessionPlaybackChanged; } catch { }
+        try { previous.MediaPropertiesChanged -= OnSessionMediaChanged; } catch { }
+    }
+    async Task PollAsync()
+    {
+        GlobalSystemMediaTransportControlsSessionManager? manager = null;
+        try
+        {
+            manager = await GetManagerAsync(_stop.Token).ConfigureAwait(false);
             if (manager == null) return;
+            try { manager.CurrentSessionChanged += OnCurrentSessionChanged; } catch { }
             var lastCoverCheck = DateTimeOffset.MinValue;
             while (!_stop.IsCancellationRequested)
             {
                 try
                 {
                     var session = SelectSession(manager);
+                    AttachSession(session);
                     var previous = Current;
                     if (session == null)
                     {
@@ -210,17 +305,39 @@ public sealed class NowPlayingService : IAsyncDisposable
                             cover = await ReadCoverAsync(properties.Thumbnail); lastCoverCheck = DateTimeOffset.UtcNow;
                         }
                         var playback = session.GetPlaybackInfo();
+                        var playing = playback.PlaybackStatus == GlobalSystemMediaTransportControlsSessionPlaybackStatus.Playing;
                         var controls = playback.Controls;
                         var timeline = session.GetTimelineProperties();
+                        var (effectiveStart, duration) = ResolveTimelineRange(timeline);
+                        var nowUtc = DateTimeOffset.UtcNow;
+                        var position = Math.Max(0, (timeline.Position - effectiveStart).TotalSeconds);
+                        if (playing && timeline.LastUpdatedTime > DateTimeOffset.MinValue)
+                        {
+                            var elapsed = (nowUtc - timeline.LastUpdatedTime).TotalSeconds;
+                            if (elapsed > 0 && elapsed < 43200)
+                                position += elapsed;
+                        }
+                        if (duration > 0 && double.IsFinite(duration))
+                            position = Math.Clamp(position, 0, duration);
+                        else if (!double.IsFinite(position) || position < 0)
+                            position = 0;
+                        var positionAvailable = duration > 0.5 && double.IsFinite(position) && double.IsFinite(duration);
+                        var canSeek = positionAvailable && controls.IsPlaybackPositionEnabled;
+                        var positionUpdatedAtUnixMs = positionAvailable ? nowUtc.ToUnixTimeMilliseconds() : 0;
                         var next = new NowPlayingInfo(
                             title, artist, album, source,
-                            playback.PlaybackStatus == GlobalSystemMediaTransportControlsSessionPlaybackStatus.Playing,
-                            cover?.Revision, Math.Max(0, timeline.Position.TotalSeconds), Math.Max(0, timeline.EndTime.TotalSeconds),
+                            playing,
+                            cover?.Revision,
+                            positionAvailable ? position : 0,
+                            positionAvailable ? duration : 0,
                             HasSession: true,
                             CanPlay: controls.IsPlayEnabled || controls.IsPlayPauseToggleEnabled,
                             CanPause: controls.IsPauseEnabled || controls.IsPlayPauseToggleEnabled,
                             CanPrevious: controls.IsPreviousEnabled,
-                            CanNext: controls.IsNextEnabled);
+                            CanNext: controls.IsNextEnabled,
+                            CanSeek: canSeek,
+                            PositionAvailable: positionAvailable,
+                            PositionUpdatedAtUnixMs: positionUpdatedAtUnixMs);
                         Volatile.Write(ref _cover, cover);
                         Volatile.Write(ref _current, next);
                         if (HasVisibleChange(previous, next)) Changed?.Invoke(next);
@@ -234,11 +351,36 @@ public sealed class NowPlayingService : IAsyncDisposable
         }
         catch (OperationCanceledException) when (_stop.IsCancellationRequested) { }
         catch (Exception ex) { AppLog.Write("Windows media session unavailable", ex); }
+        finally
+        {
+            DetachSession();
+            if (manager != null)
+            {
+                try { manager.CurrentSessionChanged -= OnCurrentSessionChanged; } catch { }
+            }
+        }
     }
-    static bool HasVisibleChange(NowPlayingInfo a, NowPlayingInfo b) =>
-        a.Title != b.Title || a.Artist != b.Artist || a.Album != b.Album || a.Source != b.Source ||
-        a.Playing != b.Playing || a.CoverRevision != b.CoverRevision || a.HasSession != b.HasSession ||
-        a.CanPlay != b.CanPlay || a.CanPause != b.CanPause || a.CanPrevious != b.CanPrevious || a.CanNext != b.CanNext;
+    public static bool HasVisibleChange(NowPlayingInfo a, NowPlayingInfo b)
+    {
+        if (a.Title != b.Title || a.Artist != b.Artist || a.Album != b.Album || a.Source != b.Source ||
+            a.Playing != b.Playing || a.CoverRevision != b.CoverRevision || a.HasSession != b.HasSession ||
+            a.CanPlay != b.CanPlay || a.CanPause != b.CanPause || a.CanPrevious != b.CanPrevious || a.CanNext != b.CanNext ||
+            a.CanSeek != b.CanSeek || a.PositionAvailable != b.PositionAvailable ||
+            Math.Abs(a.DurationSeconds - b.DurationSeconds) >= 0.5)
+            return true;
+        if (a.PositionAvailable && b.PositionAvailable)
+        {
+            var expected = a.PositionSeconds;
+            if (a.Playing && a.PositionUpdatedAtUnixMs > 0 && b.PositionUpdatedAtUnixMs >= a.PositionUpdatedAtUnixMs)
+            {
+                var elapsedSec = (b.PositionUpdatedAtUnixMs - a.PositionUpdatedAtUnixMs) / 1000.0;
+                expected = Math.Clamp(a.PositionSeconds + elapsedSec, 0, Math.Max(a.DurationSeconds, b.DurationSeconds));
+            }
+            if (Math.Abs(b.PositionSeconds - expected) >= 1.5)
+                return true;
+        }
+        return false;
+    }
     async Task<CoverImage?> ReadCoverAsync(IRandomAccessStreamReference? thumbnail)
     {
         if (thumbnail == null) return null;

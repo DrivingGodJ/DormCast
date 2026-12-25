@@ -81,6 +81,10 @@ public final class NowPlayingService: NowPlayingProviderProtocol, @unchecked Sen
                 return false
             }
         }
+
+        var supportsAppleScriptSeek: Bool {
+            supportsAppleScriptControl
+        }
     }
 
     private struct PolledSession {
@@ -181,9 +185,9 @@ public final class NowPlayingService: NowPlayingProviderProtocol, @unchecked Sen
         }
     }
 
-    public func control(action: String) async -> HostControlResult {
+    public func control(action: String, positionSeconds: Double? = nil) async -> HostControlResult {
         let normalized = action.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        guard ["play", "pause", "toggle", "previous", "next"].contains(normalized) else {
+        guard ["play", "pause", "toggle", "previous", "next", "seek"].contains(normalized) else {
             return HostControlResult(ok: false, action: normalized, message: "不支持的播放控制指令")
         }
 
@@ -192,7 +196,7 @@ public final class NowPlayingService: NowPlayingProviderProtocol, @unchecked Sen
             return HostControlResult(ok: false, action: normalized, message: "主机正在处理上一条控制指令")
         }
         return await withControlLockReleased {
-            await executeControlLocked(normalized: normalized)
+            await executeControlLocked(normalized: normalized, positionSeconds: positionSeconds)
         }
     }
 
@@ -202,7 +206,10 @@ public final class NowPlayingService: NowPlayingProviderProtocol, @unchecked Sen
         return result
     }
 
-    private func executeControlLocked(normalized: String) async -> HostControlResult {
+    private func executeControlLocked(normalized: String, positionSeconds: Double?) async -> HostControlResult {
+        if normalized == "seek" {
+            return await executeSeekLocked(positionSeconds: positionSeconds)
+        }
 
         let target = resolveControlTarget()
         if let player = target.player, player.supportsAppleScriptControl {
@@ -265,6 +272,39 @@ public final class NowPlayingService: NowPlayingProviderProtocol, @unchecked Sen
         }
 
         return HostControlResult(ok: false, action: normalized, message: "当前播放器不支持此操作或未检测到活动播放器")
+    }
+
+    private func executeSeekLocked(positionSeconds: Double?) async -> HostControlResult {
+        guard let rawPosition = positionSeconds, rawPosition.isFinite, rawPosition >= 0 else {
+            return HostControlResult(ok: false, action: "seek", message: "进度数值无效")
+        }
+
+        let snapshot = current
+        guard snapshot.hasSession, snapshot.positionAvailable, snapshot.canSeek, snapshot.durationSeconds > 0.5 else {
+            return HostControlResult(ok: false, action: "seek", message: "当前播放器不支持拖动进度")
+        }
+
+        let clampedPosition = min(max(0, rawPosition), snapshot.durationSeconds)
+        let target = resolveControlTarget()
+        var succeeded = false
+
+        if let player = target.player, player.supportsAppleScriptSeek {
+            succeeded = await executeAppleScriptSeek(player: player, positionSeconds: clampedPosition)
+        } else if target.useMediaRemote {
+            succeeded = MediaRemoteBridge.shared.setElapsedTime(clampedPosition)
+        }
+
+        guard succeeded else {
+            return HostControlResult(ok: false, action: "seek", message: "当前播放器不支持拖动进度")
+        }
+
+        let updatedInfo: NowPlayingInfo = stateLock.withLock {
+            _current.positionSeconds = clampedPosition
+            _current.positionUpdatedAtUnixMs = Self.currentUnixMs()
+            return _current
+        }
+        scheduleFollowUpRefresh()
+        return HostControlResult(ok: true, action: "seek", nowPlaying: updatedInfo)
     }
 
     // MARK: - Polling
@@ -553,11 +593,17 @@ public final class NowPlayingService: NowPlayingProviderProtocol, @unchecked Sen
         let title = sanitizeText(lines.count > 1 ? lines[1] : "")
         let artist = sanitizeText(lines.count > 2 ? lines[2] : "")
         let album = sanitizeText(lines.count > 3 ? lines[3] : "")
-        let pos = max(0, Double(lines.count > 4 ? lines[4].replacingOccurrences(of: ",", with: ".") : "") ?? 0)
+        var pos = max(0, Double(lines.count > 4 ? lines[4].replacingOccurrences(of: ",", with: ".") : "") ?? 0)
         var dur = max(0, Double(lines.count > 5 ? lines[5].replacingOccurrences(of: ",", with: ".") : "") ?? 0)
         if player == .spotify, dur > 1000 {
             dur /= 1000.0
         }
+        if dur > 0 {
+            pos = min(pos, dur)
+        }
+        let positionAvailable = dur > 0.5 && pos.isFinite && dur.isFinite
+        let canSeek = positionAvailable && player.supportsAppleScriptSeek
+        let updatedAtUnixMs: Int64 = positionAvailable ? Self.currentUnixMs() : 0
         let coverURLString = lines.count > 6 ? lines[6].trimmingCharacters(in: .whitespacesAndNewlines) : ""
         let coverURL = URL(string: coverURLString)
 
@@ -571,13 +617,16 @@ public final class NowPlayingService: NowPlayingProviderProtocol, @unchecked Sen
             source: player.rawValue,
             playing: isPlaying,
             coverRevision: nil,
-            positionSeconds: pos,
-            durationSeconds: dur,
+            positionSeconds: positionAvailable ? pos : 0,
+            durationSeconds: positionAvailable ? dur : 0,
             hasSession: true,
             canPlay: true,
             canPause: true,
             canPrevious: true,
-            canNext: true
+            canNext: true,
+            canSeek: canSeek,
+            positionAvailable: positionAvailable,
+            positionUpdatedAtUnixMs: updatedAtUnixMs
         )
         return PolledSession(info: info, coverData: nil, coverURL: coverURL, player: player, isMediaRemote: false)
     }
@@ -642,6 +691,36 @@ public final class NowPlayingService: NowPlayingProviderProtocol, @unchecked Sen
             if not running then return "0"
             \(command)
             return "1"
+        end tell
+        """
+        let output = await runOsascript(script, timeoutSeconds: 2.5)
+        return output?.trimmingCharacters(in: .whitespacesAndNewlines) == "1"
+    }
+
+    private func executeAppleScriptSeek(player: KnownPlayer, positionSeconds: Double) async -> Bool {
+        let posix = Locale(identifier: "en_US_POSIX")
+        let formatted = String(format: "%.3f", locale: posix, positionSeconds)
+        let command: String
+        switch player {
+        case .appleMusic, .spotify:
+            command = "set player position to \(formatted)"
+        case .vox:
+            command = "set currentTime to \(formatted)"
+        case .vlc:
+            command = "set current time to \(Int(positionSeconds.rounded()))"
+        case .neteaseMusic, .qqMusic, .iina:
+            return false
+        }
+
+        let script = """
+        tell application id "\(player.rawValue)"
+            if not running then return "0"
+            try
+                \(command)
+                return "1"
+            on error
+                return "0"
+            end try
         end tell
         """
         let output = await runOsascript(script, timeoutSeconds: 2.5)
@@ -726,7 +805,10 @@ public final class NowPlayingService: NowPlayingProviderProtocol, @unchecked Sen
                 canPlay: true,
                 canPause: true,
                 canPrevious: true,
-                canNext: true
+                canNext: true,
+                canSeek: false,
+                positionAvailable: false,
+                positionUpdatedAtUnixMs: 0
             )
             let candidate = PolledSession(
                 info: info,
@@ -909,6 +991,22 @@ public final class NowPlayingService: NowPlayingProviderProtocol, @unchecked Sen
             sourceId = "com.apple.MediaRemote"
         }
 
+        let dur = max(0, snapshot.duration)
+        var pos = max(0, snapshot.elapsedTime)
+        if snapshot.isPlaying, let ts = snapshot.timestamp {
+            let rate = snapshot.playbackRate > 0 ? snapshot.playbackRate : 1.0
+            let delta = Date().timeIntervalSince(ts) * rate
+            if delta > 0 && delta < 43_200 {
+                pos += delta
+            }
+        }
+        if dur > 0 {
+            pos = min(pos, dur)
+        }
+        let positionAvailable = dur > 0.5 && pos.isFinite && dur.isFinite
+        let canSeek = positionAvailable && MediaRemoteBridge.shared.supportsSeek
+        let updatedAtUnixMs: Int64 = positionAvailable ? Self.currentUnixMs() : 0
+
         let info = NowPlayingInfo(
             title: title,
             artist: artist,
@@ -916,13 +1014,16 @@ public final class NowPlayingService: NowPlayingProviderProtocol, @unchecked Sen
             source: sourceId,
             playing: snapshot.isPlaying,
             coverRevision: nil,
-            positionSeconds: max(0, snapshot.elapsedTime),
-            durationSeconds: max(0, snapshot.duration),
+            positionSeconds: positionAvailable ? pos : 0,
+            durationSeconds: positionAvailable ? dur : 0,
             hasSession: true,
             canPlay: true,
             canPause: true,
             canPrevious: true,
-            canNext: true
+            canNext: true,
+            canSeek: canSeek,
+            positionAvailable: positionAvailable,
+            positionUpdatedAtUnixMs: updatedAtUnixMs
         )
         return PolledSession(
             info: info,
@@ -977,18 +1078,36 @@ public final class NowPlayingService: NowPlayingProviderProtocol, @unchecked Sen
         return String(String(String.UnicodeScalarView(scalars)).prefix(240))
     }
 
+    private static func currentUnixMs() -> Int64 {
+        Int64(Date().timeIntervalSince1970 * 1000)
+    }
+
     private func hasVisibleChange(_ a: NowPlayingInfo, _ b: NowPlayingInfo) -> Bool {
-        a.title != b.title ||
-        a.artist != b.artist ||
-        a.album != b.album ||
-        a.source != b.source ||
-        a.playing != b.playing ||
-        a.coverRevision != b.coverRevision ||
-        a.hasSession != b.hasSession ||
-        a.canPlay != b.canPlay ||
-        a.canPause != b.canPause ||
-        a.canPrevious != b.canPrevious ||
-        a.canNext != b.canNext
+        if a.title != b.title ||
+            a.artist != b.artist ||
+            a.album != b.album ||
+            a.source != b.source ||
+            a.playing != b.playing ||
+            a.coverRevision != b.coverRevision ||
+            a.hasSession != b.hasSession ||
+            a.canPlay != b.canPlay ||
+            a.canPause != b.canPause ||
+            a.canPrevious != b.canPrevious ||
+            a.canNext != b.canNext ||
+            a.canSeek != b.canSeek ||
+            a.positionAvailable != b.positionAvailable ||
+            abs(a.durationSeconds - b.durationSeconds) >= 0.5 {
+            return true
+        }
+        if a.positionAvailable && b.positionAvailable {
+            let nowMs = b.positionUpdatedAtUnixMs > 0 ? b.positionUpdatedAtUnixMs : Self.currentUnixMs()
+            let expectedA = a.interpolatedPositionSeconds(nowUnixMs: nowMs)
+            let actualB = b.interpolatedPositionSeconds(nowUnixMs: nowMs)
+            if abs(expectedA - actualB) >= 1.5 {
+                return true
+            }
+        }
+        return false
     }
 }
 
@@ -1003,6 +1122,8 @@ private final class MediaRemoteBridge: @unchecked Sendable {
         var album: String = ""
         var elapsedTime: Double = 0
         var duration: Double = 0
+        var playbackRate: Double = 0
+        var timestamp: Date?
         var isPlaying: Bool = false
         var artworkData: Data?
         var bundleIdentifier: String?
@@ -1012,13 +1133,19 @@ private final class MediaRemoteBridge: @unchecked Sendable {
     private typealias GetIsPlayingFn = @convention(c) (DispatchQueue, @escaping @convention(block) (Bool) -> Void) -> Void
     private typealias GetPIDFn = @convention(c) (DispatchQueue, @escaping @convention(block) (Int32) -> Void) -> Void
     private typealias SendCommandFn = @convention(c) (UInt32, CFDictionary?) -> Bool
+    private typealias SetElapsedTimeFn = @convention(c) (Double) -> Void
 
     private let handle: UnsafeMutableRawPointer?
     private let getNowPlayingInfo: GetNowPlayingInfoFn?
     private let getIsPlaying: GetIsPlayingFn?
     private let getPID: GetPIDFn?
     private let sendCommandFn: SendCommandFn?
+    private let setElapsedTimeFn: SetElapsedTimeFn?
     private let queue = DispatchQueue(label: "com.dormcast.mediaremote", qos: .utility)
+
+    var supportsSeek: Bool {
+        setElapsedTimeFn != nil
+    }
 
     private init() {
         let path = "/System/Library/PrivateFrameworks/MediaRemote.framework/MediaRemote"
@@ -1029,11 +1156,13 @@ private final class MediaRemoteBridge: @unchecked Sendable {
             self.getIsPlaying = unsafeBitCast(dlsym(opened, "MRMediaRemoteGetNowPlayingApplicationIsPlaying"), to: GetIsPlayingFn?.self)
             self.getPID = unsafeBitCast(dlsym(opened, "MRMediaRemoteGetNowPlayingApplicationPID"), to: GetPIDFn?.self)
             self.sendCommandFn = unsafeBitCast(dlsym(opened, "MRMediaRemoteSendCommand"), to: SendCommandFn?.self)
+            self.setElapsedTimeFn = unsafeBitCast(dlsym(opened, "MRMediaRemoteSetElapsedTime"), to: SetElapsedTimeFn?.self)
         } else {
             self.getNowPlayingInfo = nil
             self.getIsPlaying = nil
             self.getPID = nil
             self.sendCommandFn = nil
+            self.setElapsedTimeFn = nil
         }
     }
 
@@ -1049,6 +1178,12 @@ private final class MediaRemoteBridge: @unchecked Sendable {
         default: return false
         }
         return sendCommandFn(code, nil)
+    }
+
+    func setElapsedTime(_ seconds: Double) -> Bool {
+        guard let setElapsedTimeFn, seconds.isFinite, seconds >= 0 else { return false }
+        setElapsedTimeFn(seconds)
+        return true
     }
 
     func fetchNowPlaying(timeoutSeconds: TimeInterval) async -> Snapshot? {
@@ -1098,9 +1233,13 @@ private final class MediaRemoteBridge: @unchecked Sendable {
                 result.album = (dict["kMRMediaRemoteNowPlayingInfoAlbum"] as? String) ?? ""
                 result.elapsedTime = (dict["kMRMediaRemoteNowPlayingInfoElapsedTime"] as? NSNumber)?.doubleValue ?? 0
                 result.duration = (dict["kMRMediaRemoteNowPlayingInfoDuration"] as? NSNumber)?.doubleValue ?? 0
+                result.timestamp = dict["kMRMediaRemoteNowPlayingInfoTimestamp"] as? Date
                 result.artworkData = dict["kMRMediaRemoteNowPlayingInfoArtworkData"] as? Data
-                if let rate = (dict["kMRMediaRemoteNowPlayingInfoPlaybackRate"] as? NSNumber)?.doubleValue, rate > 0 {
-                    result.isPlaying = true
+                if let rate = (dict["kMRMediaRemoteNowPlayingInfoPlaybackRate"] as? NSNumber)?.doubleValue {
+                    result.playbackRate = rate
+                    if rate > 0 {
+                        result.isPlaying = true
+                    }
                 }
             }
 

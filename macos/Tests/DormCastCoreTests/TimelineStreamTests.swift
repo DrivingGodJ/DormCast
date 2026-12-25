@@ -148,6 +148,8 @@ struct TimelineStreamTests {
         #expect(signalWelcome["type"] as? String == "welcome")
         let signalNP = try #require(signalWelcome["nowPlaying"] as? [String: Any])
         #expect(signalNP["Title"] as? String == "Track 1")
+        #expect(signalNP["CanSeek"] as? Bool == true)
+        #expect(signalNP["PositionAvailable"] as? Bool == true)
         let signalHC = try #require(signalWelcome["hostControl"] as? [String: Any])
         #expect(signalHC["Enabled"] as? Bool == true)
 
@@ -249,8 +251,20 @@ struct TimelineStreamTests {
         let rxSnap = receiver.snapshot()
         #expect(rxSnap.connected)
         #expect(rxSnap.nowPlaying.title == "Track 2")
+        #expect(rxSnap.nowPlaying.canSeek)
+        #expect(rxSnap.nowPlaying.positionAvailable)
         #expect(rxSnap.hostControl.enabled)
         #expect(rxSnap.clockRttMs != nil)
+
+        await receiver.sendControl(action: "seek", position: 65.5)
+        let seekDeadline = Date().addingTimeInterval(3)
+        while Date() < seekDeadline {
+            if abs(receiver.snapshot().nowPlaying.positionSeconds - 65.5) <= 0.1 {
+                break
+            }
+            try await Task.sleep(nanoseconds: 50_000_000)
+        }
+        #expect(abs(receiver.snapshot().nowPlaying.positionSeconds - 65.5) <= 0.1)
 
         let fetchedCover = await receiver.fetchCover(revision: coverRev)
         #expect(fetchedCover == mockController.coverData)
@@ -437,6 +451,8 @@ private final class MockStreamHostController: HostControllerProtocol, @unchecked
     private let tracks = ["Track 1", "Track 2"]
     private var idx = 0
     private var playing = true
+    private var position: Double = 12
+    private var updatedAtMs: Int64 = Int64(Date().timeIntervalSince1970 * 1000)
     let coverData = Data([137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82])
     private let coverRev: String
     var onStateChanged: (@Sendable () -> Void)?
@@ -455,13 +471,16 @@ private final class MockStreamHostController: HostControllerProtocol, @unchecked
             source: "mock.player",
             playing: playing,
             coverRevision: coverRev,
-            positionSeconds: 12,
+            positionSeconds: position,
             durationSeconds: 180,
             hasSession: true,
             canPlay: true,
             canPause: true,
             canPrevious: true,
-            canNext: true
+            canNext: true,
+            canSeek: true,
+            positionAvailable: true,
+            positionUpdatedAtUnixMs: updatedAtMs
         )
     }
 
@@ -476,13 +495,18 @@ private final class MockStreamHostController: HostControllerProtocol, @unchecked
     func start() {}
     func stop() async {}
 
-    func execute(action: String, level: Float?, delta: Float?, muted: Bool?) async -> HostControlResult {
+    func execute(action: String, level: Float?, delta: Float?, muted: Bool?, position: Double? = nil) async -> HostControlResult {
         lock.withLock {
             switch action {
             case "play": playing = true
             case "pause": playing = false
             case "next": idx = (idx + 1) % tracks.count
             case "previous": idx = (idx - 1 + tracks.count) % tracks.count
+            case "seek":
+                if let target = position, target.isFinite {
+                    self.position = min(max(0, target), 180)
+                    self.updatedAtMs = Int64(Date().timeIntervalSince1970 * 1000)
+                }
             default: break
             }
         }

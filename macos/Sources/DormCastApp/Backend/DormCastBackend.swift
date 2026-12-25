@@ -70,7 +70,7 @@ public protocol DormCastBackend: AnyObject {
     func stopBroadcast() async
     func broadcastStatus() async -> BroadcastRuntimeStatus
     func broadcastCover(revision: String) async -> CoverImage?
-    func executeHostControl(action: String, level: Float?, delta: Float?, muted: Bool?) async -> HostControlResult
+    func executeHostControl(action: String, level: Float?, delta: Float?, muted: Bool?, position: Double?) async -> HostControlResult
 
     func configureVolumeDevice(_ deviceId: String?)
     func currentVolume() -> SpeakerVolumeState?
@@ -90,7 +90,7 @@ public protocol DormCastBackend: AnyObject {
     func setReceiverHardwareCorrectionMs(_ ms: Int)
     func receiverSnapshot() -> ReceiverSnapshot
     func fetchReceiverCover(revision: String) async -> Data?
-    func sendReceiverControl(action: String, level: Float?, delta: Float?, muted: Bool?) async
+    func sendReceiverControl(action: String, level: Float?, delta: Float?, muted: Bool?, position: Double?) async
 
     func loadSavedRooms() -> [SavedReceiverRoom]
     func saveRoom(_ room: SavedReceiverRoom) -> [SavedReceiverRoom]
@@ -119,7 +119,7 @@ public final class SystemDormCastBackend: DormCastBackend {
     private var lastRxCoverData: Data?
 
     public init(
-        currentVersion: String = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.9.2"
+        currentVersion: String = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.9.3"
     ) {
         self.currentVersion = currentVersion
         let np = NowPlayingService()
@@ -286,11 +286,17 @@ public final class SystemDormCastBackend: DormCastBackend {
         return nowPlayingService.cover(revision: revision)
     }
 
-    public func executeHostControl(action: String, level: Float?, delta: Float?, muted: Bool?) async -> HostControlResult {
+    public func executeHostControl(
+        action: String,
+        level: Float?,
+        delta: Float?,
+        muted: Bool?,
+        position: Double? = nil
+    ) async -> HostControlResult {
         if let activeController {
-            return await activeController.execute(action: action, level: level, delta: delta, muted: muted)
+            return await activeController.execute(action: action, level: level, delta: delta, muted: muted, position: position)
         }
-        return await nowPlayingService.control(action: action)
+        return await nowPlayingService.control(action: action, positionSeconds: position)
     }
 
     // MARK: Volume
@@ -358,6 +364,16 @@ public final class SystemDormCastBackend: DormCastBackend {
         )
         let mediaSession = ReceiverMediaSession()
         mediaSession.bind(receiver: rx)
+        rx.onSnapshotChanged = { [weak self, weak rx] snap in
+            Task { @MainActor [weak self, weak rx] in
+                guard let self, let rx, self.activeReceiver === rx else { return }
+                self.receiverMediaSession?.update(
+                    snapshot: snap,
+                    receiver: rx,
+                    coverData: snap.nowPlaying.coverRevision == self.lastRxCoverRevision ? self.lastRxCoverData : nil
+                )
+            }
+        }
         activeReceiver = rx
         receiverMediaSession = mediaSession
         lastRxCoverRevision = nil
@@ -366,6 +382,7 @@ public final class SystemDormCastBackend: DormCastBackend {
     }
 
     public func stopReceiving() async {
+        activeReceiver?.onSnapshotChanged = nil
         receiverMediaSession?.clear()
         receiverMediaSession = nil
         lastRxCoverRevision = nil
@@ -409,8 +426,14 @@ public final class SystemDormCastBackend: DormCastBackend {
         return data
     }
 
-    public func sendReceiverControl(action: String, level: Float?, delta: Float?, muted: Bool?) async {
-        await activeReceiver?.sendControl(action: action, level: level, delta: delta, muted: muted)
+    public func sendReceiverControl(
+        action: String,
+        level: Float?,
+        delta: Float?,
+        muted: Bool?,
+        position: Double? = nil
+    ) async {
+        await activeReceiver?.sendControl(action: action, level: level, delta: delta, muted: muted, position: position)
     }
 
     // MARK: Saved Receiver Rooms

@@ -80,7 +80,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         if mainWindow !== window {
             mainWindow = window
             window.delegate = self
-            window.title = "宿舍之音 · DormCast \(viewModel?.appVersion ?? "0.9.2")"
+            window.title = "宿舍之音 · DormCast \(viewModel?.appVersion ?? "0.9.3")"
             window.titleVisibility = .hidden
             window.titlebarAppearsTransparent = true
             window.isMovableByWindowBackground = true

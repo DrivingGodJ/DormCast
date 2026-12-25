@@ -221,15 +221,22 @@ public final class NativeTimelineReceiver: NSObject, TimelineReceiverProtocol, @
         }
     }
 
-    public func sendControl(action: String, level: Float? = nil, delta: Float? = nil, muted: Bool? = nil) async {
+    public func sendControl(
+        action: String,
+        level: Float? = nil,
+        delta: Float? = nil,
+        muted: Bool? = nil,
+        position: Double? = nil
+    ) async {
         struct ControlPayload: Encodable {
             let type = "control"
             let action: String
             let level: Float?
             let delta: Float?
             let muted: Bool?
+            let position: Double?
         }
-        await sendJSON(ControlPayload(action: action, level: level, delta: delta, muted: muted))
+        await sendJSON(ControlPayload(action: action, level: level, delta: delta, muted: muted, position: position))
     }
 
     public func fetchCover(revision: String) async -> Data? {

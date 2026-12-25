@@ -199,7 +199,10 @@ public sealed class TimelineSession(WebSocket socket, BroadcastServer server) : 
         float? level = message.TryGetProperty("level", out var l) && l.ValueKind == JsonValueKind.Number && l.TryGetSingle(out var lf) ? lf : null;
         float? delta = message.TryGetProperty("delta", out var d) && d.ValueKind == JsonValueKind.Number && d.TryGetSingle(out var df) ? df : null;
         bool? muted = message.TryGetProperty("muted", out var m) && (m.ValueKind == JsonValueKind.True || m.ValueKind == JsonValueKind.False) ? m.GetBoolean() : null;
-        var result = await server.ControlAsync(action, level, delta, muted, ct).ConfigureAwait(false);
+        double? position = message.TryGetProperty("position", out var p) && p.ValueKind == JsonValueKind.Number && p.TryGetDouble(out var pd) ? pd
+            : message.TryGetProperty("positionSeconds", out var ps) && ps.ValueKind == JsonValueKind.Number && ps.TryGetDouble(out var psd) ? psd
+            : null;
+        var result = await server.ControlAsync(action, level, delta, muted, position, ct).ConfigureAwait(false);
         SendControl(new { type = "control-result", ok = result.Ok, action = result.Action, message = result.Message, hostControl = result.State ?? server.HostControl, nowPlaying = result.NowPlaying ?? server.NowPlaying });
         if (result.Ok) server.NotifyHostStateChanged(Id);
     }

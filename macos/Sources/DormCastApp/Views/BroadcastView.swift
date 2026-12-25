@@ -268,6 +268,10 @@ public struct BroadcastView: View {
                         .lineLimit(1)
                 }
 
+                if vm.nowPlaying.positionAvailable && vm.nowPlaying.durationSeconds > 0 {
+                    hostTrackProgressRow
+                }
+
                 ViewThatFits(in: .horizontal) {
                     HStack(spacing: 10) {
                         mediaControlButtons
@@ -287,6 +291,35 @@ public struct BroadcastView: View {
         }
         .padding(18)
         .dormCastGlassCard(cornerRadius: 22)
+    }
+
+    private var hostTrackProgressRow: some View {
+        let duration = max(1.0, vm.nowPlaying.durationSeconds)
+        let position = min(max(0, vm.hostPositionSeconds), duration)
+        let fraction = min(1.0, max(0.0, position / duration))
+        return HStack(spacing: 8) {
+            Text(AppViewModel.formatTrackTime(position))
+                .font(.system(size: 10.5, design: .monospaced))
+                .foregroundStyle(.secondary)
+                .monospacedDigit()
+
+            GeometryReader { proxy in
+                ZStack(alignment: .leading) {
+                    Capsule()
+                        .fill(Color.primary.opacity(0.12))
+                    Capsule()
+                        .fill(accent)
+                        .frame(width: max(4, proxy.size.width * fraction))
+                }
+            }
+            .frame(height: 5)
+
+            Text(AppViewModel.formatTrackTime(duration))
+                .font(.system(size: 10.5, design: .monospaced))
+                .foregroundStyle(.secondary)
+                .monospacedDigit()
+        }
+        .padding(.top, 2)
     }
 
     private var mediaControlButtons: some View {

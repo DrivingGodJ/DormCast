@@ -38,7 +38,7 @@ public sealed class SpeakerVolumeController : IDisposable
         try
         {
             enumerator = new MMDeviceEnumerator();
-            while (!_stop.Token.WaitHandle.WaitOne(50))
+            do
             {
                 try
                 {
@@ -85,7 +85,7 @@ public sealed class SpeakerVolumeController : IDisposable
                     AppLog.Write("Speaker volume device unavailable", ex); device?.Dispose(); device = null;
                     Volatile.Write(ref _current, null); _stop.Token.WaitHandle.WaitOne(1000);
                 }
-            }
+            } while (!_stop.Token.WaitHandle.WaitOne(50));
         }
         finally { device?.Dispose(); enumerator?.Dispose(); }
     }

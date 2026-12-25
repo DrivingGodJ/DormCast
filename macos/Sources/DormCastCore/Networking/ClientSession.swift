@@ -491,7 +491,9 @@ public final class ClientSession: ClientSessionProtocol, @unchecked Sendable {
         let level = (msg["level"] as? NSNumber)?.floatValue
         let delta = (msg["delta"] as? NSNumber)?.floatValue
         let muted = msg["muted"] as? Bool
-        let result = await server.control(action: action, level: level, delta: delta, muted: muted)
+        let position = (msg["position"] as? NSNumber)?.doubleValue
+            ?? (msg["positionSeconds"] as? NSNumber)?.doubleValue
+        let result = await server.control(action: action, level: level, delta: delta, muted: muted, position: position)
         sendEncodable(
             ControlResultWire(
                 ok: result.ok,

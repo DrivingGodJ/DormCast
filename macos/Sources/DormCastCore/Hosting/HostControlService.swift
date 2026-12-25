@@ -115,7 +115,13 @@ public final class HostControlService: HostControllerProtocol, @unchecked Sendab
         await music.stop()
     }
 
-    public func execute(action: String, level: Float?, delta: Float?, muted: Bool?) async -> HostControlResult {
+    public func execute(
+        action: String,
+        level: Float?,
+        delta: Float?,
+        muted: Bool?,
+        position: Double? = nil
+    ) async -> HostControlResult {
         let normalizedRaw = action.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let normalized: String
         switch normalizedRaw {
@@ -155,7 +161,7 @@ public final class HostControlService: HostControllerProtocol, @unchecked Sendab
                 return HostControlResult(ok: true, action: normalized, message: nil, state: controlState, nowPlaying: nowPlaying)
             }
 
-            let result = await music.control(action: normalized)
+            let result = await music.control(action: normalized, positionSeconds: nil)
             let fallbackMessage: String?
             if let explicit = result.message {
                 fallbackMessage = explicit
@@ -179,6 +185,25 @@ public final class HostControlService: HostControllerProtocol, @unchecked Sendab
                 nowPlaying: nowPlaying
             )
 
+        case "seek":
+            guard let targetPos = position, targetPos.isFinite, targetPos >= 0 else {
+                return HostControlResult(
+                    ok: false,
+                    action: normalized,
+                    message: "进度数值无效",
+                    state: controlState,
+                    nowPlaying: nowPlaying
+                )
+            }
+            let result = await music.control(action: "seek", positionSeconds: targetPos)
+            return HostControlResult(
+                ok: result.ok,
+                action: normalized,
+                message: result.message,
+                state: controlState,
+                nowPlaying: result.nowPlaying ?? nowPlaying
+            )
+
         case "volume":
             guard let raw = level, raw.isFinite, raw >= -0.001, raw <= 1.001 else {
                 return HostControlResult(
@@ -189,37 +214,31 @@ public final class HostControlService: HostControllerProtocol, @unchecked Sendab
                     nowPlaying: nowPlaying
                 )
             }
-            guard let vol = currentVolumeController(), let current = vol.current else {
-                return HostControlResult(
-                    ok: false,
-                    action: normalized,
-                    message: "主机当前没有可用的扬声器设备",
-                    state: controlState,
-                    nowPlaying: nowPlaying
-                )
-            }
-
+            let vol = currentVolumeController()
+            let current = vol?.current
             let clamped = min(max(raw, 0), 1)
-            let nextMuted = clamped > 0 ? false : current.muted
             let nowNs = DispatchTime.now().uptimeNanoseconds
 
-            volumeGate.withLock {
+            let nextMuted: Bool = volumeGate.withLock {
+                let currentMuted = current?.muted ?? desiredMuted
+                let computedMuted = clamped > 0 ? false : currentMuted
                 desiredLevel = clamped
                 desiredLevelAtNs = nowNs
                 if clamped > 0 {
                     desiredMuted = false
                     desiredMutedAtNs = nowNs
                 }
+                return computedMuted
             }
 
-            vol.requestLevel(clamped)
-            if clamped > 0 && current.muted {
-                vol.requestMute(false)
+            vol?.requestLevel(clamped)
+            if clamped > 0 && (current?.muted ?? false) {
+                vol?.requestMute(false)
             }
 
             let nextState = HostControlState(
                 enabled: true,
-                volume: HostVolumeState(available: true, level: clamped, muted: nextMuted, deviceName: current.name)
+                volume: HostVolumeState(available: true, level: clamped, muted: nextMuted, deviceName: current?.name)
             )
             return HostControlResult(ok: true, action: normalized, message: nil, state: nextState, nowPlaying: nowPlaying)
 
@@ -233,23 +252,19 @@ public final class HostControlService: HostControllerProtocol, @unchecked Sendab
                     nowPlaying: nowPlaying
                 )
             }
-            guard let vol = currentVolumeController(), let current = vol.current else {
-                return HostControlResult(
-                    ok: false,
-                    action: normalized,
-                    message: "主机当前没有可用的扬声器设备",
-                    state: controlState,
-                    nowPlaying: nowPlaying
-                )
-            }
-
+            let vol = currentVolumeController()
+            let current = vol?.current
             let nowNs = DispatchTime.now().uptimeNanoseconds
             let (nextLevel, nextMuted): (Float, Bool) = volumeGate.withLock {
-                let baseLevel = (desiredLevelAtNs != 0 && elapsedMs(since: desiredLevelAtNs, now: nowNs) < 200)
-                    ? desiredLevel
-                    : current.level
+                let baseLevel: Float
+                if desiredLevelAtNs != 0 && elapsedMs(since: desiredLevelAtNs, now: nowNs) < 200 {
+                    baseLevel = desiredLevel
+                } else {
+                    baseLevel = current?.level ?? desiredLevel
+                }
+                let baseMuted = current?.muted ?? desiredMuted
                 let computedLevel = min(max(((baseLevel + step) * 100).rounded() / 100, 0), 1)
-                let computedMuted = computedLevel > 0 ? false : current.muted
+                let computedMuted = computedLevel > 0 ? false : baseMuted
                 desiredLevel = computedLevel
                 desiredLevelAtNs = nowNs
                 if computedLevel > 0 {
@@ -259,46 +274,44 @@ public final class HostControlService: HostControllerProtocol, @unchecked Sendab
                 return (computedLevel, computedMuted)
             }
 
-            vol.requestLevel(nextLevel)
-            if nextLevel > 0 && current.muted {
-                vol.requestMute(false)
+            vol?.requestLevel(nextLevel)
+            if nextLevel > 0 && (current?.muted ?? false) {
+                vol?.requestMute(false)
             }
 
             let nextState = HostControlState(
                 enabled: true,
-                volume: HostVolumeState(available: true, level: nextLevel, muted: nextMuted, deviceName: current.name)
+                volume: HostVolumeState(available: true, level: nextLevel, muted: nextMuted, deviceName: current?.name)
             )
             return HostControlResult(ok: true, action: normalized, message: nil, state: nextState, nowPlaying: nowPlaying)
 
         case "mute", "mute-toggle":
-            guard let vol = currentVolumeController(), let current = vol.current else {
-                return HostControlResult(
-                    ok: false,
-                    action: normalized,
-                    message: "主机当前没有可用的扬声器设备",
-                    state: controlState,
-                    nowPlaying: nowPlaying
-                )
-            }
-
+            let vol = currentVolumeController()
+            let current = vol?.current
             let nowNs = DispatchTime.now().uptimeNanoseconds
             let (nextMuted, effectiveLevel): (Bool, Float) = volumeGate.withLock {
-                let currentMuted = (desiredMutedAtNs != 0 && elapsedMs(since: desiredMutedAtNs, now: nowNs) < 200)
-                    ? desiredMuted
-                    : current.muted
+                let currentMuted: Bool
+                if desiredMutedAtNs != 0 && elapsedMs(since: desiredMutedAtNs, now: nowNs) < 200 {
+                    currentMuted = desiredMuted
+                } else {
+                    currentMuted = current?.muted ?? desiredMuted
+                }
                 let resolvedMuted = normalized == "mute-toggle" ? !currentMuted : (muted ?? !currentMuted)
-                let resolvedLevel = (desiredLevelAtNs != 0 && elapsedMs(since: desiredLevelAtNs, now: nowNs) < 200)
-                    ? desiredLevel
-                    : current.level
+                let resolvedLevel: Float
+                if desiredLevelAtNs != 0 && elapsedMs(since: desiredLevelAtNs, now: nowNs) < 200 {
+                    resolvedLevel = desiredLevel
+                } else {
+                    resolvedLevel = current?.level ?? desiredLevel
+                }
                 desiredMuted = resolvedMuted
                 desiredMutedAtNs = nowNs
                 return (resolvedMuted, resolvedLevel)
             }
 
-            vol.requestMute(nextMuted)
+            vol?.requestMute(nextMuted)
             let nextState = HostControlState(
                 enabled: true,
-                volume: HostVolumeState(available: true, level: effectiveLevel, muted: nextMuted, deviceName: current.name)
+                volume: HostVolumeState(available: true, level: effectiveLevel, muted: nextMuted, deviceName: current?.name)
             )
             return HostControlResult(
                 ok: true,
@@ -324,20 +337,25 @@ public final class HostControlService: HostControllerProtocol, @unchecked Sendab
     }
 
     private func readVolume() -> HostVolumeState {
-        guard options.remoteControlEnabled,
-              let vol = currentVolumeController(),
-              let current = vol.current else {
+        guard options.remoteControlEnabled else {
             return .unavailable
         }
 
+        let current = currentVolumeController()?.current
         let nowNs = DispatchTime.now().uptimeNanoseconds
         let (level, muted): (Float, Bool) = volumeGate.withLock {
-            let l = (desiredLevelAtNs != 0 && elapsedMs(since: desiredLevelAtNs, now: nowNs) < 200)
-                ? desiredLevel
-                : current.level
-            let m = (desiredMutedAtNs != 0 && elapsedMs(since: desiredMutedAtNs, now: nowNs) < 200)
-                ? desiredMuted
-                : current.muted
+            let l: Float
+            if desiredLevelAtNs != 0 && elapsedMs(since: desiredLevelAtNs, now: nowNs) < 200 {
+                l = desiredLevel
+            } else {
+                l = current?.level ?? desiredLevel
+            }
+            let m: Bool
+            if desiredMutedAtNs != 0 && elapsedMs(since: desiredMutedAtNs, now: nowNs) < 200 {
+                m = desiredMuted
+            } else {
+                m = current?.muted ?? desiredMuted
+            }
             return (l, m)
         }
 
@@ -345,7 +363,7 @@ public final class HostControlService: HostControllerProtocol, @unchecked Sendab
             available: true,
             level: min(max(level, 0), 1),
             muted: muted,
-            deviceName: current.name
+            deviceName: current?.name
         )
     }
 

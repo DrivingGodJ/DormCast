@@ -6,6 +6,7 @@ using DormCast.Receiving;
 using Microsoft.UI.Text;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Input;
 using Windows.Media;
 
 namespace DormCast.Desktop;
@@ -17,13 +18,38 @@ public sealed partial class MainWindow
     ReceiverMediaSession? _mediaSession;
     readonly List<Button> _rxJoinButtons = new();
     string _activePage = "broadcast";
-    bool _rxUpdatingControls, _rxVolumeDragging;
-    long _rxLastVolumeInput;
+    bool _rxUpdatingControls, _rxVolumeDragging, _rxProgressDragging;
+    long _rxLastVolumeInput, _rxLastSeekInput;
+    double _rxPendingSeekSeconds;
     string? _rxCoverRevision;
+
+    static double EstimateLivePosition(NowPlayingInfo np)
+    {
+        if (!np.PositionAvailable || !double.IsFinite(np.DurationSeconds) || np.DurationSeconds <= 0)
+            return 0;
+        var pos = double.IsFinite(np.PositionSeconds) ? np.PositionSeconds : 0;
+        if (np.Playing && np.PositionUpdatedAtUnixMs > 0)
+        {
+            var elapsedSec = (DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() - np.PositionUpdatedAtUnixMs) / 1000.0;
+            if (elapsedSec > 0 && elapsedSec < 43200)
+                pos += elapsedSec;
+        }
+        return Math.Clamp(pos, 0, np.DurationSeconds);
+    }
+
+    static string FormatTime(double seconds)
+    {
+        if (!double.IsFinite(seconds) || seconds < 0) return "--:--";
+        var total = (int)Math.Floor(seconds);
+        var hours = total / 3600;
+        var minutes = (total % 3600) / 60;
+        var secs = total % 60;
+        return hours > 0 ? $"{hours}:{minutes:00}:{secs:00}" : $"{minutes:00}:{secs:00}";
+    }
 
     void InitializeReceiverUi()
     {
-        _mediaSession = new ReceiverMediaSession(DispatcherQueue, OnSmtcButtonPressed);
+        _mediaSession = new ReceiverMediaSession(DispatcherQueue, OnSmtcButtonPressed, OnSmtcSeekRequested);
 
         _rxRefreshLanBtn.Click += (_, _) =>
         {
@@ -50,7 +76,11 @@ public sealed partial class MainWindow
         {
             if (_receiver == null) return;
             var snap = _receiver.Snapshot();
-            var action = snap.NowPlaying.Playing ? "pause" : snap.NowPlaying.HasSession ? "play" : "toggle";
+            var np = snap.NowPlaying;
+            string action;
+            if (!np.HasSession) action = "toggle";
+            else if (np.Playing) action = np.CanPause ? "pause" : "toggle";
+            else action = np.CanPlay ? "play" : "toggle";
             await _receiver.SendControlAsync(action);
         };
         _rxNextBtn.Click += async (_, _) => { if (_receiver != null) await _receiver.SendControlAsync("next"); };
@@ -60,8 +90,10 @@ public sealed partial class MainWindow
             var snap = _receiver.Snapshot();
             await _receiver.SendControlAsync("mute", muted: !snap.HostControl.Volume.Muted);
         };
-        _rxVolumeSlider.PointerPressed += (_, _) => { _rxVolumeDragging = true; };
-        _rxVolumeSlider.PointerReleased += (_, _) => { _rxVolumeDragging = false; };
+
+        _rxVolumeSlider.AddHandler(UIElement.PointerPressedEvent, new PointerEventHandler((_, _) => { _rxVolumeDragging = true; }), true);
+        _rxVolumeSlider.AddHandler(UIElement.PointerReleasedEvent, new PointerEventHandler((_, _) => { _rxVolumeDragging = false; }), true);
+        _rxVolumeSlider.AddHandler(UIElement.PointerCaptureLostEvent, new PointerEventHandler((_, _) => { _rxVolumeDragging = false; }), true);
         _rxVolumeSlider.ValueChanged += (_, args) =>
         {
             if (_rxUpdatingControls || _receiver == null || !_rxVolumeSlider.IsEnabled) return;
@@ -70,6 +102,47 @@ public sealed partial class MainWindow
             _rxVolumeText.Text = $"{pct:0}%";
             _ = _receiver.SendControlAsync("volume", level: (float)(pct / 100.0));
         };
+
+        _rxProgressSlider.AddHandler(UIElement.PointerPressedEvent, new PointerEventHandler((_, _) =>
+        {
+            if (_rxProgressSlider.IsEnabled) _rxProgressDragging = true;
+        }), true);
+        PointerEventHandler finishProgressDrag = (_, _) =>
+        {
+            if (!_rxProgressDragging) return;
+            _rxProgressDragging = false;
+            if (_receiver == null || !_rxProgressSlider.IsEnabled) return;
+            CommitReceiverSeek(_rxProgressSlider.Value);
+        };
+        _rxProgressSlider.AddHandler(UIElement.PointerReleasedEvent, finishProgressDrag, true);
+        _rxProgressSlider.AddHandler(UIElement.PointerCaptureLostEvent, finishProgressDrag, true);
+        _rxProgressSlider.ValueChanged += (_, args) =>
+        {
+            if (_rxUpdatingControls || _receiver == null || !_rxProgressSlider.IsEnabled) return;
+            var target = Math.Clamp(args.NewValue, 0, Math.Max(0, _rxProgressSlider.Maximum));
+            SetText(_rxPositionText, FormatTime(target));
+            if (!_rxProgressDragging && Math.Abs(args.NewValue - args.OldValue) >= 0.01)
+                CommitReceiverSeek(target);
+        };
+    }
+
+    void CommitReceiverSeek(double targetSeconds)
+    {
+        var rx = _receiver;
+        if (rx == null || !double.IsFinite(targetSeconds) || targetSeconds < 0) return;
+        var snap = rx.Snapshot();
+        var np = snap.NowPlaying;
+        var remoteActive = snap.Connected && snap.HostControl.Enabled;
+        if (!remoteActive || !np.PositionAvailable || !np.CanSeek || np.DurationSeconds <= 0) return;
+        var clamped = Math.Clamp(targetSeconds, 0, np.DurationSeconds);
+        if (_rxLastSeekInput != 0
+            && Stopwatch.GetElapsedTime(_rxLastSeekInput).TotalMilliseconds < 250
+            && Math.Abs(clamped - _rxPendingSeekSeconds) < 0.05)
+            return;
+        _rxPendingSeekSeconds = clamped;
+        _rxLastSeekInput = Stopwatch.GetTimestamp();
+        SetText(_rxPositionText, FormatTime(clamped));
+        _ = rx.SendControlAsync("seek", position: clamped);
     }
 
     async void OnSmtcButtonPressed(SystemMediaTransportControlsButton button)
@@ -79,31 +152,81 @@ public sealed partial class MainWindow
         try
         {
             var snap = rx.Snapshot();
+            var np = snap.NowPlaying;
             var remoteActive = snap.Connected && snap.HostControl.Enabled;
             switch (button)
             {
                 case SystemMediaTransportControlsButton.Play:
-                    if (snap.Paused) rx.SetPaused(false);
-                    if (remoteActive && !snap.NowPlaying.Playing)
-                        await rx.SendControlAsync("play");
+                    if (snap.Paused)
+                    {
+                        rx.SetPaused(false);
+                        if (remoteActive && np.HasSession && !np.Playing && (np.CanPlay || np.CanPause))
+                            await rx.SendControlAsync(np.CanPlay ? "play" : "toggle");
+                    }
+                    else if (remoteActive)
+                    {
+                        if (!np.HasSession)
+                            await rx.SendControlAsync("toggle");
+                        else if (!np.Playing && (np.CanPlay || np.CanPause))
+                            await rx.SendControlAsync(np.CanPlay ? "play" : "toggle");
+                    }
                     await TickReceiverAsync();
                     break;
                 case SystemMediaTransportControlsButton.Pause:
-                    if (remoteActive && snap.NowPlaying.Playing)
-                        await rx.SendControlAsync("pause");
+                    if (remoteActive)
+                    {
+                        if (!np.HasSession)
+                            await rx.SendControlAsync("toggle");
+                        else if (np.Playing && (np.CanPause || np.CanPlay))
+                            await rx.SendControlAsync(np.CanPause ? "pause" : "toggle");
+                        else
+                            rx.SetPaused(true);
+                    }
                     else
+                    {
                         rx.SetPaused(true);
+                    }
                     await TickReceiverAsync();
                     break;
                 case SystemMediaTransportControlsButton.Next:
-                    if (remoteActive) await rx.SendControlAsync("next");
+                    if (remoteActive && (!np.HasSession || np.CanNext))
+                        await rx.SendControlAsync("next");
                     break;
                 case SystemMediaTransportControlsButton.Previous:
-                    if (remoteActive) await rx.SendControlAsync("previous");
+                    if (remoteActive && (!np.HasSession || np.CanPrevious))
+                        await rx.SendControlAsync("previous");
                     break;
             }
         }
         catch (Exception ex) { AppLog.Write("SMTC button action failed", ex); }
+    }
+
+    async void OnSmtcSeekRequested(double targetSeconds)
+    {
+        var rx = _receiver;
+        if (rx == null || _exiting || !double.IsFinite(targetSeconds) || targetSeconds < 0) return;
+        try
+        {
+            var snap = rx.Snapshot();
+            var np = snap.NowPlaying;
+            var remoteActive = snap.Connected && snap.HostControl.Enabled;
+            if (!remoteActive || !np.PositionAvailable || !np.CanSeek || np.DurationSeconds <= 0) return;
+            var clamped = Math.Clamp(targetSeconds, 0, np.DurationSeconds);
+            _rxPendingSeekSeconds = clamped;
+            _rxLastSeekInput = Stopwatch.GetTimestamp();
+            _rxUpdatingControls = true;
+            try
+            {
+                if (_rxProgressSlider.Maximum != np.DurationSeconds)
+                    _rxProgressSlider.Maximum = np.DurationSeconds;
+                _rxProgressSlider.Value = clamped;
+            }
+            finally { _rxUpdatingControls = false; }
+            SetText(_rxPositionText, FormatTime(clamped));
+            await rx.SendControlAsync("seek", position: clamped);
+            await TickReceiverAsync();
+        }
+        catch (Exception ex) { AppLog.Write("SMTC seek action failed", ex); }
     }
 
     void SelectNavPage(string tag)
@@ -201,6 +324,22 @@ public sealed partial class MainWindow
         _rxCover.Source = null;
         _rxCoverFallback.Visibility = Visibility.Visible;
         _rxPlayPauseBtn.Content = "暂停";
+        _rxHostPlayBtn.Content = "播放 / 暂停";
+        _rxMuteBtn.Content = "静音";
+        _rxProgressDragging = false;
+        _rxVolumeDragging = false;
+        _rxLastSeekInput = 0;
+        _rxLastVolumeInput = 0;
+        _rxUpdatingControls = true;
+        try
+        {
+            _rxProgressSlider.Maximum = 100;
+            _rxProgressSlider.Value = 0;
+        }
+        finally { _rxUpdatingControls = false; }
+        _rxProgressSlider.IsEnabled = false;
+        SetText(_rxPositionText, "--:--");
+        SetText(_rxDurationText, "--:--");
         SetText(_rxVolumeText, "—");
         SetText(_rxRemoteFeedback, "");
     }
@@ -253,23 +392,94 @@ public sealed partial class MainWindow
         SetText(_rxErrorText, snap.AlignmentErrorMs is { } err ? $"{err:+0.0;-0.0;0.0} ms" : "—");
         _rxPlayPauseBtn.Content = snap.Paused ? "继续" : "暂停";
 
+        var np = snap.NowPlaying;
         var remoteActive = snap.Connected && snap.HostControl.Enabled;
-        _rxPrevBtn.IsEnabled = _rxHostPlayBtn.IsEnabled = _rxNextBtn.IsEnabled = remoteActive;
-        _rxHostPlayBtn.Content = snap.NowPlaying.Playing ? "暂停" : "播放";
-        var volActive = remoteActive && snap.HostControl.Volume.Available;
-        _rxMuteBtn.IsEnabled = _rxVolumeSlider.IsEnabled = volActive;
+
+        // Play / Pause (2 modes: stateful when HasSession, toggle-only when !HasSession)
+        _rxHostPlayBtn.Content = np.HasSession
+            ? (np.Playing ? "暂停主机" : "播放主机")
+            : "播放 / 暂停";
+        _rxHostPlayBtn.IsEnabled = remoteActive && (!np.HasSession || np.CanPlay || np.CanPause);
+
+        // Previous / Next follow session capabilities when HasSession
+        _rxPrevBtn.IsEnabled = remoteActive && (!np.HasSession || np.CanPrevious);
+        _rxNextBtn.IsEnabled = remoteActive && (!np.HasSession || np.CanNext);
+
+        // Volume is ALWAYS operable whenever remoteActive is true
+        _rxMuteBtn.IsEnabled = remoteActive;
+        _rxVolumeSlider.IsEnabled = remoteActive;
         _rxMuteBtn.Content = snap.HostControl.Volume.Muted ? "取消静音" : "静音";
 
-        var smtcPlaying = snap.Connected && !snap.Paused && (!snap.NowPlaying.HasSession || snap.NowPlaying.Playing);
-        _mediaSession?.Update(displayTitle, snap.NowPlaying.Artist, snap.NowPlaying.Album, smtcPlaying, remoteActive);
+        // Progress bar: interactive ONLY when remoteActive && PositionAvailable && CanSeek && DurationSeconds > 0
+        var hasTimeline = snap.Connected && np.PositionAvailable && double.IsFinite(np.DurationSeconds) && np.DurationSeconds > 0;
+        var canSeekProgress = remoteActive && hasTimeline && np.CanSeek;
+        _rxProgressSlider.IsEnabled = canSeekProgress;
+        if (!canSeekProgress) _rxProgressDragging = false;
 
-        if (volActive)
+        var livePosition = hasTimeline ? EstimateLivePosition(np) : 0;
+        var recentSeek = _rxLastSeekInput != 0 && Stopwatch.GetElapsedTime(_rxLastSeekInput).TotalMilliseconds <= 600;
+        var displayedPosition = hasTimeline
+            ? (_rxProgressDragging
+                ? Math.Clamp(_rxProgressSlider.Value, 0, np.DurationSeconds)
+                : recentSeek
+                    ? Math.Clamp(_rxPendingSeekSeconds, 0, np.DurationSeconds)
+                    : livePosition)
+            : 0;
+
+        if (hasTimeline)
         {
-            if (!_rxVolumeDragging && Stopwatch.GetElapsedTime(_rxLastVolumeInput).TotalMilliseconds > 600)
+            if (!_rxProgressDragging && !recentSeek)
             {
                 _rxUpdatingControls = true;
-                try { _rxVolumeSlider.Value = Math.Round(snap.HostControl.Volume.Level * 100); }
+                try
+                {
+                    if (Math.Abs(_rxProgressSlider.Maximum - np.DurationSeconds) >= 0.01)
+                        _rxProgressSlider.Maximum = np.DurationSeconds;
+                    _rxProgressSlider.Value = livePosition;
+                }
                 finally { _rxUpdatingControls = false; }
+                SetText(_rxPositionText, FormatTime(livePosition));
+            }
+            SetText(_rxDurationText, FormatTime(np.DurationSeconds));
+        }
+        else
+        {
+            _rxUpdatingControls = true;
+            try
+            {
+                _rxProgressSlider.Maximum = 100;
+                _rxProgressSlider.Value = 0;
+            }
+            finally { _rxUpdatingControls = false; }
+            SetText(_rxPositionText, "--:--");
+            SetText(_rxDurationText, "--:--");
+        }
+
+        var smtcPlaying = snap.Connected && !snap.Paused && (!np.HasSession || np.Playing);
+        _mediaSession?.Update(
+            displayTitle,
+            np.Artist,
+            np.Album,
+            smtcPlaying,
+            remoteActive,
+            hasSession: np.HasSession,
+            canPrevious: np.CanPrevious,
+            canNext: np.CanNext,
+            positionAvailable: hasTimeline,
+            positionSeconds: displayedPosition,
+            durationSeconds: hasTimeline ? np.DurationSeconds : 0);
+
+        if (remoteActive)
+        {
+            var recentVol = _rxLastVolumeInput != 0 && Stopwatch.GetElapsedTime(_rxLastVolumeInput).TotalMilliseconds <= 600;
+            if (!_rxVolumeDragging && !recentVol)
+            {
+                if (snap.HostControl.Volume.Available)
+                {
+                    _rxUpdatingControls = true;
+                    try { _rxVolumeSlider.Value = Math.Round(snap.HostControl.Volume.Level * 100); }
+                    finally { _rxUpdatingControls = false; }
+                }
                 SetText(_rxVolumeText, snap.HostControl.Volume.Muted ? "静音" : $"{_rxVolumeSlider.Value:0}%");
             }
         }

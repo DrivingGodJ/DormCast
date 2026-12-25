@@ -9,6 +9,7 @@ public final class ReceiverMediaSession: @unchecked Sendable {
         case togglePlayPause
         case nextTrack
         case previousTrack
+        case seek(positionSeconds: Double)
     }
 
     private let lock = NSLock()
@@ -20,6 +21,16 @@ public final class ReceiverMediaSession: @unchecked Sendable {
     private var lastAlbum: String?
     private var lastPlaying: Bool?
     private var lastRemoteActive: Bool?
+    private var lastHasSession: Bool?
+    private var lastCanPlay: Bool?
+    private var lastCanPause: Bool?
+    private var lastCanPrevious: Bool?
+    private var lastCanNext: Bool?
+    private var lastCanSeek: Bool?
+    private var lastPositionAvailable: Bool?
+    private var lastDurationSeconds: Double = 0
+    private var lastReportedPositionSeconds: Double = 0
+    private var lastReportedPositionAt: Date?
     private var lastCoverRevision: String?
     private var lastHasCover: Bool = false
     private var cachedArtwork: MPMediaItemArtwork?
@@ -29,6 +40,7 @@ public final class ReceiverMediaSession: @unchecked Sendable {
     private var toggleTarget: Any?
     private var nextTarget: Any?
     private var previousTarget: Any?
+    private var changePositionTarget: Any?
     private var commandsRegistered = false
 
     public init(onCommand: (@Sendable (RemoteCommand) -> Void)? = nil) {
@@ -60,24 +72,34 @@ public final class ReceiverMediaSession: @unchecked Sendable {
             bind(receiver: receiver)
         }
 
-        let displayTitle = snapshot.nowPlaying.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let np = snapshot.nowPlaying
+        let displayTitle = np.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             ? snapshot.roomName
-            : snapshot.nowPlaying.title
+            : np.title
         let remoteActive = snapshot.connected && snapshot.hostControl.enabled
-        let isPlaying = snapshot.connected && !snapshot.paused && (!snapshot.nowPlaying.hasSession || snapshot.nowPlaying.playing)
+        let isPlaying = snapshot.connected && !snapshot.paused && (!np.hasSession || np.playing)
+        let positionAvailable = snapshot.connected && np.positionAvailable && np.durationSeconds > 0
+        let livePosition = positionAvailable ? np.interpolatedPositionSeconds() : 0
 
         update(
             title: displayTitle,
-            artist: snapshot.nowPlaying.artist,
-            album: snapshot.nowPlaying.album,
+            artist: np.artist,
+            album: np.album,
             playing: isPlaying,
             remoteActive: remoteActive,
-            positionSeconds: snapshot.nowPlaying.positionSeconds,
-            durationSeconds: snapshot.nowPlaying.durationSeconds
+            positionSeconds: livePosition,
+            durationSeconds: positionAvailable ? np.durationSeconds : 0,
+            hasSession: np.hasSession,
+            canPlay: np.canPlay,
+            canPause: np.canPause,
+            canPrevious: np.canPrevious,
+            canNext: np.canNext,
+            canSeek: np.canSeek,
+            positionAvailable: positionAvailable
         )
 
-        if coverData != nil || snapshot.nowPlaying.coverRevision == nil {
-            updateArtwork(coverRevision: snapshot.nowPlaying.coverRevision, data: coverData)
+        if coverData != nil || np.coverRevision == nil {
+            updateArtwork(coverRevision: np.coverRevision, data: coverData)
         }
     }
 
@@ -88,24 +110,76 @@ public final class ReceiverMediaSession: @unchecked Sendable {
         playing: Bool,
         remoteActive: Bool,
         positionSeconds: Double = 0,
-        durationSeconds: Double = 0
+        durationSeconds: Double = 0,
+        hasSession: Bool = false,
+        canPlay: Bool = true,
+        canPause: Bool = true,
+        canPrevious: Bool = true,
+        canNext: Bool = true,
+        canSeek: Bool = false,
+        positionAvailable: Bool = false
     ) {
+        let now = Date()
+        let hasValidTimeline = positionAvailable && durationSeconds.isFinite && durationSeconds > 0
+        let clampedPosition = hasValidTimeline
+            ? min(max(0, positionSeconds.isFinite ? positionSeconds : 0), durationSeconds)
+            : 0
+
         lock.lock()
         ensureCommandsRegisteredLocked()
 
         let metadataChanged = lastTitle != title || lastArtist != artist || lastAlbum != album
         let stateChanged = lastPlaying != playing
         let remoteChanged = lastRemoteActive != remoteActive
+        let capabilityChanged =
+            lastHasSession != hasSession ||
+            lastCanPlay != canPlay ||
+            lastCanPause != canPause ||
+            lastCanPrevious != canPrevious ||
+            lastCanNext != canNext ||
+            lastCanSeek != canSeek
+        let timelineChanged: Bool
+        if lastPositionAvailable != hasValidTimeline || abs(lastDurationSeconds - (hasValidTimeline ? durationSeconds : 0)) >= 0.5 {
+            timelineChanged = true
+        } else if hasValidTimeline {
+            if let reportedAt = lastReportedPositionAt {
+                let expected = (lastPlaying == true)
+                    ? min(durationSeconds, lastReportedPositionSeconds + max(0, now.timeIntervalSince(reportedAt)))
+                    : lastReportedPositionSeconds
+                timelineChanged = abs(expected - clampedPosition) >= 1.5
+            } else {
+                timelineChanged = true
+            }
+        } else {
+            timelineChanged = false
+        }
+
+        guard metadataChanged || stateChanged || remoteChanged || capabilityChanged || timelineChanged else {
+            lock.unlock()
+            return
+        }
 
         lastTitle = title
         lastArtist = artist
         lastAlbum = album
         lastPlaying = playing
         lastRemoteActive = remoteActive
+        lastHasSession = hasSession
+        lastCanPlay = canPlay
+        lastCanPause = canPause
+        lastCanPrevious = canPrevious
+        lastCanNext = canNext
+        lastCanSeek = canSeek
+        lastPositionAvailable = hasValidTimeline
+        lastDurationSeconds = hasValidTimeline ? durationSeconds : 0
+        lastReportedPositionSeconds = clampedPosition
+        lastReportedPositionAt = hasValidTimeline ? now : nil
         let artwork = cachedArtwork
         lock.unlock()
 
-        guard metadataChanged || stateChanged || remoteChanged else { return }
+        let prevEnabled = remoteActive && (!hasSession || canPrevious)
+        let nextEnabled = remoteActive && (!hasSession || canNext)
+        let seekEnabled = remoteActive && hasValidTimeline && canSeek
 
         DispatchQueue.main.async {
             let center = MPNowPlayingInfoCenter.default()
@@ -114,14 +188,12 @@ public final class ReceiverMediaSession: @unchecked Sendable {
             info[MPMediaItemPropertyArtist] = artist
             info[MPMediaItemPropertyAlbumTitle] = album
             info[MPNowPlayingInfoPropertyPlaybackRate] = playing ? 1.0 : 0.0
-            if durationSeconds > 0 {
+            info[MPNowPlayingInfoPropertyIsLiveStream] = NSNumber(value: !hasValidTimeline)
+            if hasValidTimeline {
                 info[MPMediaItemPropertyPlaybackDuration] = durationSeconds
+                info[MPNowPlayingInfoPropertyElapsedPlaybackTime] = clampedPosition
             } else {
                 info.removeValue(forKey: MPMediaItemPropertyPlaybackDuration)
-            }
-            if positionSeconds >= 0 && durationSeconds > 0 {
-                info[MPNowPlayingInfoPropertyElapsedPlaybackTime] = positionSeconds
-            } else {
                 info.removeValue(forKey: MPNowPlayingInfoPropertyElapsedPlaybackTime)
             }
             if let artwork {
@@ -136,8 +208,9 @@ public final class ReceiverMediaSession: @unchecked Sendable {
             commandCenter.playCommand.isEnabled = true
             commandCenter.pauseCommand.isEnabled = true
             commandCenter.togglePlayPauseCommand.isEnabled = true
-            commandCenter.nextTrackCommand.isEnabled = remoteActive
-            commandCenter.previousTrackCommand.isEnabled = remoteActive
+            commandCenter.previousTrackCommand.isEnabled = prevEnabled
+            commandCenter.nextTrackCommand.isEnabled = nextEnabled
+            commandCenter.changePlaybackPositionCommand.isEnabled = seekEnabled
         }
     }
 
@@ -196,17 +269,28 @@ public final class ReceiverMediaSession: @unchecked Sendable {
         lastAlbum = nil
         lastPlaying = nil
         lastRemoteActive = nil
+        lastHasSession = nil
+        lastCanPlay = nil
+        lastCanPause = nil
+        lastCanPrevious = nil
+        lastCanNext = nil
+        lastCanSeek = nil
+        lastPositionAvailable = nil
+        lastDurationSeconds = 0
+        lastReportedPositionSeconds = 0
+        lastReportedPositionAt = nil
         lastCoverRevision = nil
         lastHasCover = false
         cachedArtwork = nil
 
-        let tokens = (playTarget, pauseTarget, toggleTarget, nextTarget, previousTarget)
+        let tokens = (playTarget, pauseTarget, toggleTarget, nextTarget, previousTarget, changePositionTarget)
         let wasRegistered = commandsRegistered
         playTarget = nil
         pauseTarget = nil
         toggleTarget = nil
         nextTarget = nil
         previousTarget = nil
+        changePositionTarget = nil
         commandsRegistered = false
         lock.unlock()
 
@@ -218,11 +302,13 @@ public final class ReceiverMediaSession: @unchecked Sendable {
                 if let t = tokens.2 { commandCenter.togglePlayPauseCommand.removeTarget(t) }
                 if let t = tokens.3 { commandCenter.nextTrackCommand.removeTarget(t) }
                 if let t = tokens.4 { commandCenter.previousTrackCommand.removeTarget(t) }
+                if let t = tokens.5 { commandCenter.changePlaybackPositionCommand.removeTarget(t) }
                 commandCenter.playCommand.isEnabled = false
                 commandCenter.pauseCommand.isEnabled = false
                 commandCenter.togglePlayPauseCommand.isEnabled = false
                 commandCenter.nextTrackCommand.isEnabled = false
                 commandCenter.previousTrackCommand.isEnabled = false
+                commandCenter.changePlaybackPositionCommand.isEnabled = false
             }
 
             let center = MPNowPlayingInfoCenter.default()
@@ -251,6 +337,12 @@ public final class ReceiverMediaSession: @unchecked Sendable {
         previousTarget = commandCenter.previousTrackCommand.addTarget { [weak self] _ in
             self?.handleCommand(.previousTrack) ?? .commandFailed
         }
+        changePositionTarget = commandCenter.changePlaybackPositionCommand.addTarget { [weak self] event in
+            guard let posEvent = event as? MPChangePlaybackPositionCommandEvent else {
+                return .commandFailed
+            }
+            return self?.handleCommand(.seek(positionSeconds: posEvent.positionTime)) ?? .commandFailed
+        }
     }
 
     private func handleCommand(_ command: RemoteCommand) -> MPRemoteCommandHandlerStatus {
@@ -270,39 +362,70 @@ public final class ReceiverMediaSession: @unchecked Sendable {
 
         Task {
             let snap = receiver.snapshot()
+            let np = snap.nowPlaying
             let remoteActive = snap.connected && snap.hostControl.enabled
             switch command {
             case .play:
-                if snap.paused {
+                let wasPaused = snap.paused
+                if wasPaused {
                     receiver.setPaused(false)
                 }
-                if remoteActive && !snap.nowPlaying.playing {
-                    await receiver.sendControl(action: "play", level: nil, delta: nil, muted: nil)
+                if remoteActive {
+                    if np.hasSession {
+                        if !np.playing && np.canPlay {
+                            await receiver.sendControl(action: "play", level: nil, delta: nil, muted: nil, position: nil)
+                        }
+                    } else if !wasPaused {
+                        await receiver.sendControl(action: "toggle", level: nil, delta: nil, muted: nil, position: nil)
+                    }
                 }
             case .pause:
-                if remoteActive && snap.nowPlaying.playing {
-                    await receiver.sendControl(action: "pause", level: nil, delta: nil, muted: nil)
+                if remoteActive {
+                    if np.hasSession {
+                        if np.playing && np.canPause {
+                            await receiver.sendControl(action: "pause", level: nil, delta: nil, muted: nil, position: nil)
+                        } else {
+                            receiver.setPaused(true)
+                        }
+                    } else {
+                        await receiver.sendControl(action: "toggle", level: nil, delta: nil, muted: nil, position: nil)
+                    }
                 } else {
                     receiver.setPaused(true)
                 }
             case .togglePlayPause:
                 if snap.paused {
                     receiver.setPaused(false)
-                    if remoteActive && !snap.nowPlaying.playing {
-                        await receiver.sendControl(action: "play", level: nil, delta: nil, muted: nil)
+                    if remoteActive && np.hasSession && !np.playing && np.canPlay {
+                        await receiver.sendControl(action: "play", level: nil, delta: nil, muted: nil, position: nil)
                     }
-                } else if remoteActive && snap.nowPlaying.playing {
-                    await receiver.sendControl(action: "pause", level: nil, delta: nil, muted: nil)
+                } else if remoteActive {
+                    if np.hasSession {
+                        if np.playing && np.canPause {
+                            await receiver.sendControl(action: "pause", level: nil, delta: nil, muted: nil, position: nil)
+                        } else if !np.playing && np.canPlay {
+                            await receiver.sendControl(action: "play", level: nil, delta: nil, muted: nil, position: nil)
+                        } else {
+                            receiver.setPaused(true)
+                        }
+                    } else {
+                        await receiver.sendControl(action: "toggle", level: nil, delta: nil, muted: nil, position: nil)
+                    }
                 } else {
                     receiver.setPaused(true)
                 }
             case .nextTrack:
-                if remoteActive {
-                    await receiver.sendControl(action: "next", level: nil, delta: nil, muted: nil)
+                if remoteActive && (!np.hasSession || np.canNext) {
+                    await receiver.sendControl(action: "next", level: nil, delta: nil, muted: nil, position: nil)
                 }
             case .previousTrack:
-                if remoteActive {
-                    await receiver.sendControl(action: "previous", level: nil, delta: nil, muted: nil)
+                if remoteActive && (!np.hasSession || np.canPrevious) {
+                    await receiver.sendControl(action: "previous", level: nil, delta: nil, muted: nil, position: nil)
+                }
+            case .seek(let positionSeconds):
+                if remoteActive && np.positionAvailable && np.canSeek && np.durationSeconds > 0 && positionSeconds.isFinite {
+                    let clamped = min(max(0, positionSeconds), np.durationSeconds)
+                    await receiver.sendControl(action: "seek", level: nil, delta: nil, muted: nil, position: clamped)
                 }
             }
         }

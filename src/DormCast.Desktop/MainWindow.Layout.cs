@@ -36,6 +36,10 @@ public sealed partial class MainWindow
     readonly TextBlock _song = Label("等待播放", 24);
     readonly TextBlock _artist = Label("", 15);
     readonly TextBlock _album = Label("", 13);
+    readonly TextBlock _hostPositionText = Label("--:--", 12);
+    readonly TextBlock _hostDurationText = Label("--:--", 12);
+    readonly ProgressBar _hostProgressBar = new() { Minimum = 0, Maximum = 100, Value = 0, VerticalAlignment = VerticalAlignment.Center };
+    Grid _hostProgressRow = null!;
     readonly TextBlock _network = Label("检测网络…", 12);
     readonly TextBlock _listeners = Label("0 台", 22);
     readonly TextBlock _sync = Label("—", 22);
@@ -92,9 +96,12 @@ public sealed partial class MainWindow
     readonly Button _rxPlayPauseBtn = ActionButton("暂停", true);
     readonly Button _rxDisconnectBtn = ActionButton("断开");
     readonly Button _rxPrevBtn = ActionButton("上一首");
-    readonly Button _rxHostPlayBtn = ActionButton("播放/暂停");
+    readonly Button _rxHostPlayBtn = ActionButton("播放 / 暂停");
     readonly Button _rxNextBtn = ActionButton("下一首");
     readonly Button _rxMuteBtn = ActionButton("静音");
+    readonly Slider _rxProgressSlider = new() { Minimum = 0, Maximum = 100, StepFrequency = 1, Value = 0, IsEnabled = false, IsThumbToolTipEnabled = false, VerticalAlignment = VerticalAlignment.Center };
+    readonly TextBlock _rxPositionText = Label("--:--", 12);
+    readonly TextBlock _rxDurationText = Label("--:--", 12);
     readonly Slider _rxVolumeSlider = new() { Minimum = 0, Maximum = 100, StepFrequency = 1, Value = 50, IsEnabled = false };
     readonly TextBlock _rxVolumeText = Label("—", 14);
     readonly TextBlock _rxRemoteFeedback = Label("", 12);
@@ -197,7 +204,15 @@ public sealed partial class MainWindow
         var volumeHeader = RowSplit(Label("音量", 15), _percent);
         AutomationProperties.SetName(_slider, "音量");
 
-        var playerCard = Card(Stack(music, volumeHeader, _slider, _speaker));
+        _hostProgressRow = new Grid { ColumnSpacing = 10, Visibility = Visibility.Collapsed };
+        _hostProgressRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        _hostProgressRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        _hostProgressRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        Cell(_hostProgressRow, _hostPositionText, 0);
+        Cell(_hostProgressRow, _hostProgressBar, 1);
+        Cell(_hostProgressRow, _hostDurationText, 2);
+
+        var playerCard = Card(Stack(music, _hostProgressRow, volumeHeader, _slider, _speaker));
 
         _state.FontWeight = FontWeights.SemiBold;
         var controlHeader = RowSplit(_state, _network);
@@ -227,8 +242,8 @@ public sealed partial class MainWindow
         Cell(downloadButtons, _downloadExe, 1);
 
         var downloadLinks = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 12, HorizontalAlignment = HorizontalAlignment.Center };
-        downloadLinks.Children.Add(WebLink("APK 直链", "https://github.com/DrivingGodJ/DormCast/releases/download/v0.9.2/DormCast-Receiver-0.9.0.apk"));
-        downloadLinks.Children.Add(WebLink("EXE 直链", "https://github.com/DrivingGodJ/DormCast/releases/download/v0.9.2/DormCast-0.9.2-Setup-x64.exe"));
+        downloadLinks.Children.Add(WebLink("APK 直链", "https://github.com/DrivingGodJ/DormCast/releases/download/v0.9.3/DormCast-Receiver-0.9.3.apk"));
+        downloadLinks.Children.Add(WebLink("EXE 直链", "https://github.com/DrivingGodJ/DormCast/releases/download/v0.9.3/DormCast-0.9.3-Setup-x64.exe"));
         downloadLinks.Children.Add(WebLink("全部版本", "https://github.com/DrivingGodJ/DormCast/releases/latest"));
 
         var qrCard = Card(Stack(
@@ -333,6 +348,15 @@ public sealed partial class MainWindow
         Cell(rxTelemetry, Stack(Label("校时 RTT", 12), _rxRttText, Label("对齐偏差", 12), _rxErrorText), 1);
         var rxMetricsCard = Card(Stack(SectionTitle("同步指标"), rxTelemetry, _rxSyncDetail));
 
+        var rxProgressRow = new Grid { ColumnSpacing = 10 };
+        rxProgressRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        rxProgressRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        rxProgressRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        AutomationProperties.SetName(_rxProgressSlider, "播放进度");
+        Cell(rxProgressRow, _rxPositionText, 0);
+        Cell(rxProgressRow, _rxProgressSlider, 1);
+        Cell(rxProgressRow, _rxDurationText, 2);
+
         var rxTransport = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
         _rxPrevBtn.IsEnabled = _rxHostPlayBtn.IsEnabled = _rxNextBtn.IsEnabled = _rxMuteBtn.IsEnabled = false;
         rxTransport.Children.Add(_rxPrevBtn);
@@ -342,7 +366,7 @@ public sealed partial class MainWindow
 
         _rxVolumeSlider.VerticalAlignment = VerticalAlignment.Center;
         var rxVolRow = RowSplit(_rxVolumeSlider, _rxVolumeText, 10);
-        var rxRemoteCard = Card(Stack(SectionTitle("主机控制"), rxTransport, rxVolRow, _rxRemoteFeedback));
+        var rxRemoteCard = Card(Stack(SectionTitle("主机控制"), rxProgressRow, rxTransport, rxVolRow, _rxRemoteFeedback));
 
         var rxRightCol = new StackPanel { Spacing = 16 };
         rxRightCol.Children.Add(rxMetricsCard);

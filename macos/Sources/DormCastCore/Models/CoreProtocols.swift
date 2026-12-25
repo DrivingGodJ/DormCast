@@ -96,7 +96,7 @@ public protocol BroadcastServerProtocol: AnyObject, Sendable {
     var ipJoinURL: String { get }
 
     func authenticate(_ token: String?) -> Bool
-    func control(action: String, level: Float?, delta: Float?, muted: Bool?) async -> HostControlResult
+    func control(action: String, level: Float?, delta: Float?, muted: Bool?, position: Double?) async -> HostControlResult
     func notifyHostStateChanged(excludingSessionId: String?)
     func start() async throws
     func stop() async
@@ -110,7 +110,7 @@ public protocol HostControllerProtocol: AnyObject, Sendable {
     func cover(revision: String) -> CoverImage?
     func start()
     func stop() async
-    func execute(action: String, level: Float?, delta: Float?, muted: Bool?) async -> HostControlResult
+    func execute(action: String, level: Float?, delta: Float?, muted: Bool?, position: Double?) async -> HostControlResult
 }
 
 public protocol NowPlayingProviderProtocol: AnyObject, Sendable {
@@ -121,7 +121,7 @@ public protocol NowPlayingProviderProtocol: AnyObject, Sendable {
     func start()
     func stop() async
     func triggerRefresh()
-    func control(action: String) async -> HostControlResult
+    func control(action: String, positionSeconds: Double?) async -> HostControlResult
 }
 
 public protocol HostMonitorProtocol: AnyObject, Sendable {
@@ -149,7 +149,7 @@ public protocol TimelineReceiverProtocol: AnyObject, Sendable {
     func setOutputDevice(_ deviceId: String?)
     func setHardwareCorrectionMs(_ ms: Int)
     func snapshot() -> ReceiverSnapshot
-    func sendControl(action: String, level: Float?, delta: Float?, muted: Bool?) async
+    func sendControl(action: String, level: Float?, delta: Float?, muted: Bool?, position: Double?) async
     func fetchCover(revision: String) async -> Data?
 }
 

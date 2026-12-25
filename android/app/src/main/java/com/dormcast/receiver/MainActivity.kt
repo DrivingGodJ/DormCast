@@ -8,6 +8,8 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.os.PowerManager
 import android.provider.Settings
 import android.view.Gravity
@@ -47,6 +49,9 @@ class MainActivity : AppCompatActivity() {
     private lateinit var btnLocalToggle: Button
     private lateinit var txtMetricsLine: TextView
     private lateinit var txtHwOffset: TextView
+    private lateinit var txtHostElapsed: TextView
+    private lateinit var seekHostProgress: SeekBar
+    private lateinit var txtHostDuration: TextView
     private lateinit var btnHostPrev: Button
     private lateinit var btnHostPlayPause: Button
     private lateinit var btnHostNext: Button
@@ -58,7 +63,20 @@ class MainActivity : AppCompatActivity() {
     private lateinit var discovery: LanDiscovery
     private var discoveredHosts: List<DiscoveredHost> = emptyList()
     private var volumeDragging = false
+    private var seekDragging = false
+    private var pendingSeekTargetSec: Double? = null
+    private var lastSeekAtMs: Long = 0L
     private var latestUiState: PlayerUiState? = null
+    private val uiHandler = Handler(Looper.getMainLooper())
+    private val progressTicker = object : Runnable {
+        override fun run() {
+            val s = latestUiState
+            if (s != null && s.connected && s.positionAvailable && s.durationSeconds > 0.0 && s.hostPlaying && !seekDragging) {
+                updateProgressUi()
+            }
+            uiHandler.postDelayed(this, 500L)
+        }
+    }
 
     private val scanLauncher = registerForActivityResult(ScanContract()) { result ->
         val raw = result.contents ?: return@registerForActivityResult
@@ -88,6 +106,9 @@ class MainActivity : AppCompatActivity() {
         btnLocalToggle = findViewById(R.id.btnLocalToggle)
         txtMetricsLine = findViewById(R.id.txtMetricsLine)
         txtHwOffset = findViewById(R.id.txtHwOffset)
+        txtHostElapsed = findViewById(R.id.txtHostElapsed)
+        seekHostProgress = findViewById(R.id.seekHostProgress)
+        txtHostDuration = findViewById(R.id.txtHostDuration)
         btnHostPrev = findViewById(R.id.btnHostPrev)
         btnHostPlayPause = findViewById(R.id.btnHostPlayPause)
         btnHostNext = findViewById(R.id.btnHostNext)
@@ -112,24 +133,72 @@ class MainActivity : AppCompatActivity() {
         }
         findViewById<Button>(R.id.btnHwMinus).setOnClickListener { adjustHardwareOffset(-10) }
         findViewById<Button>(R.id.btnHwPlus).setOnClickListener { adjustHardwareOffset(10) }
-        btnHostPrev.setOnClickListener { sendHostControl("previous") }
+        btnHostPrev.setOnClickListener {
+            val s = latestUiState ?: return@setOnClickListener
+            if (!s.connected || !s.remoteEnabled || (s.hostHasSession && !s.canPrevious)) return@setOnClickListener
+            sendHostControl("previous")
+        }
         btnHostPlayPause.setOnClickListener {
-            val s = latestUiState
+            val s = latestUiState ?: return@setOnClickListener
+            if (!s.connected || !s.remoteEnabled) return@setOnClickListener
+            if (s.hostHasSession && !s.canPlay && !s.canPause) return@setOnClickListener
             val action = when {
-                s?.hostPlaying == true -> "pause"
-                s?.hostHasSession == true -> "play"
-                else -> "toggle"
+                !s.hostHasSession -> "toggle"
+                s.hostPlaying -> "pause"
+                else -> "play"
             }
             sendHostControl(action)
         }
-        btnHostNext.setOnClickListener { sendHostControl("next") }
+        btnHostNext.setOnClickListener {
+            val s = latestUiState ?: return@setOnClickListener
+            if (!s.connected || !s.remoteEnabled || (s.hostHasSession && !s.canNext)) return@setOnClickListener
+            sendHostControl("next")
+        }
+        seekHostProgress.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
+                if (fromUser) {
+                    val s = latestUiState ?: return
+                    if (s.durationSeconds > 0.0) {
+                        val targetSec = (progress / 1000.0) * s.durationSeconds
+                        pendingSeekTargetSec = targetSec
+                        txtHostElapsed.text = formatTime(targetSec)
+                    }
+                }
+            }
+            override fun onStartTrackingTouch(seekBar: SeekBar?) {
+                if (latestUiState?.canRemoteSeek() == true) {
+                    seekDragging = true
+                }
+            }
+            override fun onStopTrackingTouch(seekBar: SeekBar?) {
+                seekDragging = false
+                val s = latestUiState
+                val rawTarget = pendingSeekTargetSec
+                    ?: if (s != null && s.durationSeconds > 0.0) {
+                        ((seekBar?.progress ?: 0) / 1000.0) * s.durationSeconds
+                    } else null
+                pendingSeekTargetSec = null
+                if (s != null && s.canRemoteSeek() && rawTarget != null && rawTarget.isFinite()) {
+                    val clamped = rawTarget.coerceIn(0.0, s.durationSeconds)
+                    val nowMs = System.currentTimeMillis()
+                    lastSeekAtMs = nowMs
+                    latestUiState = s.copy(positionSeconds = clamped, positionUpdatedAtUnixMs = nowMs)
+                    sendHostControl("seek", position = clamped)
+                }
+                updateProgressUi()
+            }
+        })
         btnHostMute.setOnClickListener {
-            val nextMuted = !(latestUiState?.volumeMuted ?: false)
+            val s = latestUiState ?: return@setOnClickListener
+            if (!s.connected || !s.remoteEnabled) return@setOnClickListener
+            val nextMuted = !s.volumeMuted
             sendHostControl("mute", muted = nextMuted)
         }
         seekHostVolume.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
             override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
                 if (fromUser) {
+                    val s = latestUiState ?: return
+                    if (!s.connected || !s.remoteEnabled) return
                     txtHostVolume.text = "$progress%"
                     sendHostControl("volume", level = progress / 100f)
                 }
@@ -171,6 +240,8 @@ class MainActivity : AppCompatActivity() {
         super.onResume()
         updateBatteryButtonState()
         PlaybackForegroundService.setStateListener { state -> renderPlayerState(state) }
+        uiHandler.removeCallbacks(progressTicker)
+        uiHandler.postDelayed(progressTicker, 500L)
         if (homeContainer.visibility == View.VISIBLE) {
             discovery.start()
         }
@@ -178,6 +249,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onPause() {
         super.onPause()
+        uiHandler.removeCallbacks(progressTicker)
         PlaybackForegroundService.setStateListener(null)
         if (homeContainer.visibility == View.VISIBLE) {
             discovery.stop()
@@ -185,6 +257,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        uiHandler.removeCallbacks(progressTicker)
         PlaybackForegroundService.setStateListener(null)
         discovery.stop()
         super.onDestroy()
@@ -241,16 +314,72 @@ class MainActivity : AppCompatActivity() {
         })
     }
 
-    private fun sendHostControl(action: String, level: Float? = null, muted: Boolean? = null) {
+    private fun sendHostControl(
+        action: String,
+        level: Float? = null,
+        muted: Boolean? = null,
+        position: Double? = null
+    ) {
         startService(Intent(this, PlaybackForegroundService::class.java).apply {
             this.action = PlaybackForegroundService.ACTION_CONTROL
             putExtra(PlaybackForegroundService.EXTRA_CTRL_ACTION, action)
             if (level != null) putExtra(PlaybackForegroundService.EXTRA_CTRL_LEVEL, level)
             if (muted != null) putExtra(PlaybackForegroundService.EXTRA_CTRL_MUTED, muted)
+            if (position != null && position.isFinite()) putExtra(PlaybackForegroundService.EXTRA_CTRL_POSITION, position)
         })
     }
 
-    private fun renderPlayerState(state: PlayerUiState) {
+    private fun applyControlEnabled(view: View, enabled: Boolean) {
+        view.isEnabled = enabled
+        view.alpha = if (enabled) 1f else 0.42f
+    }
+
+    private fun formatTime(seconds: Double): String {
+        if (!seconds.isFinite() || seconds < 0.0) return "--:--"
+        val total = seconds.toLong()
+        val h = total / 3600L
+        val m = (total % 3600L) / 60L
+        val s = total % 60L
+        return if (h > 0L) String.format("%d:%02d:%02d", h, m, s) else String.format("%02d:%02d", m, s)
+    }
+
+    private fun updateProgressUi() {
+        val state = latestUiState
+        if (state == null || !state.connected || !state.positionAvailable || state.durationSeconds <= 0.0) {
+            if (!seekDragging) {
+                seekHostProgress.progress = 0
+                txtHostElapsed.text = "--:--"
+            }
+            txtHostDuration.text = "--:--"
+            return
+        }
+        txtHostDuration.text = formatTime(state.durationSeconds)
+        if (!seekDragging) {
+            val pos = state.interpolatedPositionSeconds()
+            val progress = ((pos / state.durationSeconds) * 1000.0).roundToInt().coerceIn(0, 1000)
+            seekHostProgress.progress = progress
+            txtHostElapsed.text = formatTime(pos)
+        }
+    }
+
+    private fun renderPlayerState(rawState: PlayerUiState) {
+        val prev = latestUiState
+        val nowMs = System.currentTimeMillis()
+        val state = if (
+            prev != null &&
+            nowMs - lastSeekAtMs < 900L &&
+            rawState.positionAvailable &&
+            rawState.songTitle == prev.songTitle &&
+            kotlin.math.abs(rawState.durationSeconds - prev.durationSeconds) < 0.5 &&
+            rawState.positionUpdatedAtUnixMs in 1L until (lastSeekAtMs - 200L)
+        ) {
+            rawState.copy(
+                positionSeconds = prev.positionSeconds,
+                positionUpdatedAtUnixMs = prev.positionUpdatedAtUnixMs
+            )
+        } else {
+            rawState
+        }
         latestUiState = state
         txtCurrentRoom.text = if (state.hostLabel.isNotBlank()) "${state.roomName} (${state.hostLabel})" else state.roomName
         txtSyncStatusTitle.text = state.statusTitle
@@ -271,14 +400,25 @@ class MainActivity : AppCompatActivity() {
         else imgCover.setImageResource(R.mipmap.ic_launcher)
 
         val remoteOn = state.connected && state.remoteEnabled
-        btnHostPrev.isEnabled = remoteOn
-        btnHostPlayPause.isEnabled = remoteOn
-        btnHostNext.isEnabled = remoteOn
-        btnHostPlayPause.text = if (state.hostPlaying) "暂停" else "播放"
+        val prevEnabled = remoteOn && (!state.hostHasSession || state.canPrevious)
+        val nextEnabled = remoteOn && (!state.hostHasSession || state.canNext)
+        val playPauseEnabled = remoteOn && (!state.hostHasSession || state.canPlay || state.canPause)
+        val volOn = remoteOn
+        val seekEnabled = state.canRemoteSeek()
 
-        val volOn = remoteOn && state.volumeAvailable
-        btnHostMute.isEnabled = volOn
-        seekHostVolume.isEnabled = volOn
+        applyControlEnabled(btnHostPrev, prevEnabled)
+        applyControlEnabled(btnHostPlayPause, playPauseEnabled)
+        applyControlEnabled(btnHostNext, nextEnabled)
+        applyControlEnabled(btnHostMute, volOn)
+        applyControlEnabled(seekHostVolume, volOn)
+        applyControlEnabled(seekHostProgress, seekEnabled)
+
+        btnHostPlayPause.text = when {
+            !state.hostHasSession -> "播放 / 暂停"
+            state.hostPlaying -> "暂停主机"
+            else -> "播放主机"
+        }
+
         btnHostMute.text = if (state.volumeMuted) "取消静音" else "静音"
         if (volOn && !volumeDragging) {
             val pct = (state.volumeLevel * 100f).roundToInt().coerceIn(0, 100)
@@ -288,10 +428,12 @@ class MainActivity : AppCompatActivity() {
             txtHostVolume.text = "—"
         }
 
+        updateProgressUi()
+
         txtRemoteFeedback.text = state.remoteFeedback ?: when {
             !state.connected -> "连接后可远程控制主机"
             !state.remoteEnabled -> "主机未开启远程控制"
-            else -> "可远程控制播放、切歌与音量"
+            else -> "可远程控制播放、进度与音量"
         }
     }
 

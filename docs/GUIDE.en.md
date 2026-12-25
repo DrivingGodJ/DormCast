@@ -4,7 +4,7 @@
 
 ## Installation
 
-Requires Windows 10 22H2 or Windows 11 x64. Install `DormCast-0.9.2-Setup-x64.exe` from Releases for the current user. The installer automatically checks for VB-CABLE: if missing, it requires installing the virtual audio driver (with UAC elevation); if already installed, it skips driver setup automatically. Uninstalling DormCast also uninstalls VB-CABLE alongside the app. The portable ZIP also works when fully extracted; copying only the EXE does not. The installer is not code-signed.
+Requires Windows 10 22H2 or Windows 11 x64. Install `DormCast-0.9.3-Setup-x64.exe` from Releases for the current user. The installer automatically checks for VB-CABLE: if missing, it requires installing the virtual audio driver (with UAC elevation); if already installed, it skips driver setup automatically. Uninstalling DormCast also uninstalls VB-CABLE alongside the app. The portable ZIP also works when fully extracted; copying only the EXE does not. The installer is not code-signed.
 
 The left side uses a native collapsible Windows 11 navigation rail with three pages: **Broadcast**, **Receive**, and **About**. Windows and Android native clients use the native timeline sync engine for tighter sync and stronger background stability; iOS continues using the browser WebRTC receiver. Broadcast and Receive are mutually exclusive—broadcasting locks the Receive page, and receiving locks the Broadcast page.
 

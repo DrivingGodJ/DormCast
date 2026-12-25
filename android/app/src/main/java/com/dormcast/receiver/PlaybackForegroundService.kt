@@ -47,6 +47,7 @@ class PlaybackForegroundService : Service() {
         const val EXTRA_CTRL_ACTION = "ctrl_action"
         const val EXTRA_CTRL_LEVEL = "ctrl_level"
         const val EXTRA_CTRL_MUTED = "ctrl_muted"
+        const val EXTRA_CTRL_POSITION = "ctrl_position"
         const val EXTRA_HW_DELTA = "hw_delta"
 
         @Volatile
@@ -84,6 +85,12 @@ class PlaybackForegroundService : Service() {
                 override fun onPlay() { player?.setPaused(false) }
                 override fun onPause() { player?.setPaused(true) }
                 override fun onStop() { disconnectAndStop() }
+                override fun onSeekTo(pos: Long) {
+                    val state = player?.currentState() ?: return
+                    if (!state.canRemoteSeek()) return
+                    val targetSec = (pos.coerceAtLeast(0L) / 1000.0).coerceIn(0.0, state.durationSeconds)
+                    player?.sendControl("seek", position = targetSec)
+                }
             })
             isActive = true
         }
@@ -139,7 +146,10 @@ class PlaybackForegroundService : Service() {
                 val act = intent.getStringExtra(EXTRA_CTRL_ACTION) ?: return START_STICKY
                 val level = if (intent.hasExtra(EXTRA_CTRL_LEVEL)) intent.getFloatExtra(EXTRA_CTRL_LEVEL, 0.5f) else null
                 val muted = if (intent.hasExtra(EXTRA_CTRL_MUTED)) intent.getBooleanExtra(EXTRA_CTRL_MUTED, false) else null
-                player?.sendControl(act, level = level, muted = muted)
+                val position = if (intent.hasExtra(EXTRA_CTRL_POSITION)) {
+                    intent.getDoubleExtra(EXTRA_CTRL_POSITION, Double.NaN).takeIf { it.isFinite() }
+                } else null
+                player?.sendControl(act, level = level, muted = muted, position = position)
                 return START_STICKY
             }
             ACTION_DISCONNECT, ACTION_STOP -> {
@@ -194,20 +204,40 @@ class PlaybackForegroundService : Service() {
 
     private fun updateSessionMetadata(state: PlayerUiState) {
         val activePlaying = state.connected && !state.paused && state.locked
+        val hasTimeline = state.positionAvailable && state.durationSeconds > 0.0
+        val durationMs = if (hasTimeline) (state.durationSeconds * 1000.0).toLong().coerceAtLeast(0L) else -1L
         val meta = MediaMetadataCompat.Builder()
             .putString(MediaMetadataCompat.METADATA_KEY_TITLE, state.songTitle)
             .putString(MediaMetadataCompat.METADATA_KEY_ARTIST, state.songArtist)
             .putString(MediaMetadataCompat.METADATA_KEY_ALBUM, state.songAlbum)
-            .apply { state.coverBitmap?.let { putBitmap(MediaMetadataCompat.METADATA_KEY_ALBUM_ART, it) } }
+            .apply {
+                if (hasTimeline && durationMs > 0L) {
+                    putLong(MediaMetadataCompat.METADATA_KEY_DURATION, durationMs)
+                }
+                state.coverBitmap?.let { putBitmap(MediaMetadataCompat.METADATA_KEY_ALBUM_ART, it) }
+            }
             .build()
         mediaSession.setMetadata(meta)
 
         val pbState = if (activePlaying) PlaybackStateCompat.STATE_PLAYING else PlaybackStateCompat.STATE_PAUSED
-        val actions = PlaybackStateCompat.ACTION_PLAY or PlaybackStateCompat.ACTION_PAUSE or PlaybackStateCompat.ACTION_PLAY_PAUSE or PlaybackStateCompat.ACTION_STOP
+        var actions = PlaybackStateCompat.ACTION_PLAY or PlaybackStateCompat.ACTION_PAUSE or PlaybackStateCompat.ACTION_PLAY_PAUSE or PlaybackStateCompat.ACTION_STOP
+        if (state.canRemoteSeek()) {
+            actions = actions or PlaybackStateCompat.ACTION_SEEK_TO
+        }
+        val positionMs = if (hasTimeline && durationMs > 0L) {
+            (state.interpolatedPositionSeconds() * 1000.0).toLong().coerceIn(0L, durationMs)
+        } else {
+            PlaybackStateCompat.PLAYBACK_POSITION_UNKNOWN
+        }
+        val playbackSpeed = when {
+            !activePlaying -> 0f
+            hasTimeline && !state.hostPlaying -> 0f
+            else -> 1f
+        }
         mediaSession.setPlaybackState(
             PlaybackStateCompat.Builder()
                 .setActions(actions)
-                .setState(pbState, PlaybackStateCompat.PLAYBACK_POSITION_UNKNOWN, if (activePlaying) 1f else 0f)
+                .setState(pbState, positionMs, playbackSpeed)
                 .build()
         )
     }

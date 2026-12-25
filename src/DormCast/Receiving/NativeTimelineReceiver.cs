@@ -174,8 +174,8 @@ public sealed class NativeTimelineReceiver : IAsyncDisposable
         }
     }
 
-    public Task SendControlAsync(string action, float? level = null, float? delta = null, bool? muted = null) =>
-        SendJsonAsync(new { type = "control", action, level, delta, muted });
+    public Task SendControlAsync(string action, float? level = null, float? delta = null, bool? muted = null, double? position = null) =>
+        SendJsonAsync(new { type = "control", action, level, delta, muted, position });
 
     public async Task<byte[]?> FetchCoverAsync(string revision, CancellationToken ct = default)
     {

@@ -15,6 +15,9 @@ public struct NowPlayingInfo: Codable, Equatable, Sendable {
     public var canPause: Bool
     public var canPrevious: Bool
     public var canNext: Bool
+    public var canSeek: Bool
+    public var positionAvailable: Bool
+    public var positionUpdatedAtUnixMs: Int64
 
     public static let empty = NowPlayingInfo()
 
@@ -31,7 +34,10 @@ public struct NowPlayingInfo: Codable, Equatable, Sendable {
         canPlay: Bool = false,
         canPause: Bool = false,
         canPrevious: Bool = false,
-        canNext: Bool = false
+        canNext: Bool = false,
+        canSeek: Bool = false,
+        positionAvailable: Bool = false,
+        positionUpdatedAtUnixMs: Int64 = 0
     ) {
         self.title = title
         self.artist = artist
@@ -46,6 +52,23 @@ public struct NowPlayingInfo: Codable, Equatable, Sendable {
         self.canPause = canPause
         self.canPrevious = canPrevious
         self.canNext = canNext
+        self.canSeek = canSeek
+        self.positionAvailable = positionAvailable
+        self.positionUpdatedAtUnixMs = positionUpdatedAtUnixMs
+    }
+
+    public func interpolatedPositionSeconds(nowUnixMs: Int64 = Int64(Date().timeIntervalSince1970 * 1000)) -> Double {
+        guard positionAvailable, durationSeconds.isFinite, durationSeconds > 0 else {
+            return 0
+        }
+        var pos = positionSeconds.isFinite ? max(0, positionSeconds) : 0
+        if playing && positionUpdatedAtUnixMs > 0 && nowUnixMs > positionUpdatedAtUnixMs {
+            let deltaSec = Double(nowUnixMs - positionUpdatedAtUnixMs) / 1000.0
+            if deltaSec > 0 && deltaSec < 43_200 {
+                pos += deltaSec
+            }
+        }
+        return min(max(0, pos), durationSeconds)
     }
 
     // Encode in PascalCase to match upstream C# System.Text.Json and wwwroot/media.js expectations.
@@ -63,10 +86,13 @@ public struct NowPlayingInfo: Codable, Equatable, Sendable {
         case canPause = "CanPause"
         case canPrevious = "CanPrevious"
         case canNext = "CanNext"
+        case canSeek = "CanSeek"
+        case positionAvailable = "PositionAvailable"
+        case positionUpdatedAtUnixMs = "PositionUpdatedAtUnixMs"
     }
 
     private enum LowerCodingKeys: String, CodingKey {
-        case title, artist, album, source, playing, coverRevision, positionSeconds, durationSeconds, hasSession, canPlay, canPause, canPrevious, canNext
+        case title, artist, album, source, playing, coverRevision, positionSeconds, durationSeconds, hasSession, canPlay, canPause, canPrevious, canNext, canSeek, positionAvailable, positionUpdatedAtUnixMs
     }
 
     public init(from decoder: Decoder) throws {
@@ -86,6 +112,17 @@ public struct NowPlayingInfo: Codable, Equatable, Sendable {
         canPause = (try? pascal.decode(Bool.self, forKey: .canPause)) ?? (try? camel.decode(Bool.self, forKey: .canPause)) ?? false
         canPrevious = (try? pascal.decode(Bool.self, forKey: .canPrevious)) ?? (try? camel.decode(Bool.self, forKey: .canPrevious)) ?? false
         canNext = (try? pascal.decode(Bool.self, forKey: .canNext)) ?? (try? camel.decode(Bool.self, forKey: .canNext)) ?? false
+        canSeek = (try? pascal.decode(Bool.self, forKey: .canSeek)) ?? (try? camel.decode(Bool.self, forKey: .canSeek)) ?? false
+        positionAvailable = (try? pascal.decode(Bool.self, forKey: .positionAvailable)) ?? (try? camel.decode(Bool.self, forKey: .positionAvailable)) ?? false
+        if let v = try? pascal.decode(Int64.self, forKey: .positionUpdatedAtUnixMs) {
+            positionUpdatedAtUnixMs = v
+        } else if let v = try? camel.decode(Int64.self, forKey: .positionUpdatedAtUnixMs) {
+            positionUpdatedAtUnixMs = v
+        } else if let d = (try? pascal.decode(Double.self, forKey: .positionUpdatedAtUnixMs)) ?? (try? camel.decode(Double.self, forKey: .positionUpdatedAtUnixMs)), d.isFinite {
+            positionUpdatedAtUnixMs = Int64(d)
+        } else {
+            positionUpdatedAtUnixMs = 0
+        }
     }
 }
 
@@ -208,6 +245,7 @@ public enum HostControlAction: String, Codable, Sendable {
     case toggle
     case previous
     case next
+    case seek
     case volume
     case volumeStep = "volume-step"
     case mute

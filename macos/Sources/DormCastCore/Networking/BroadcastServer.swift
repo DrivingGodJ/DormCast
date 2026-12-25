@@ -87,8 +87,14 @@ public final class BroadcastServer: BroadcastServerProtocol, @unchecked Sendable
         return diff == 0
     }
 
-    public func control(action: String, level: Float?, delta: Float?, muted: Bool?) async -> HostControlResult {
-        await controller.execute(action: action, level: level, delta: delta, muted: muted)
+    public func control(
+        action: String,
+        level: Float?,
+        delta: Float?,
+        muted: Bool?,
+        position: Double? = nil
+    ) async -> HostControlResult {
+        await controller.execute(action: action, level: level, delta: delta, muted: muted, position: position)
     }
 
     public func notifyHostStateChanged(excludingSessionId: String? = nil) {

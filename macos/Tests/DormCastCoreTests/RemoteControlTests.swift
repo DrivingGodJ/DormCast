@@ -44,7 +44,10 @@ struct RemoteControlTests {
             canPlay: true,
             canPause: true,
             canPrevious: true,
-            canNext: true
+            canNext: true,
+            canSeek: true,
+            positionAvailable: true,
+            positionUpdatedAtUnixMs: 1_700_000_000_000
         )
         let npData = try JSONEncoder().encode(info)
         let npObj = try #require(JSONSerialization.jsonObject(with: npData) as? [String: Any])
@@ -56,14 +59,21 @@ struct RemoteControlTests {
         #expect(npObj["CoverRevision"] as? String == "0123456789abcdef")
         #expect(npObj["HasSession"] as? Bool == true)
         #expect(npObj["CanNext"] as? Bool == true)
+        #expect(npObj["CanSeek"] as? Bool == true)
+        #expect(npObj["PositionAvailable"] as? Bool == true)
+        #expect((npObj["PositionUpdatedAtUnixMs"] as? NSNumber)?.int64Value == 1_700_000_000_000)
 
         #expect(try JSONDecoder().decode(NowPlayingInfo.self, from: npData) == info)
+        #expect(abs(info.interpolatedPositionSeconds(nowUnixMs: 1_700_000_005_000) - 47.5) <= 0.001)
 
-        let camelJson = #"{"title":"Camel","artist":"A","playing":true,"hasSession":true}"#.data(using: .utf8)!
+        let camelJson = #"{"title":"Camel","artist":"A","playing":true,"hasSession":true,"positionSeconds":10.5,"durationSeconds":120.0,"canSeek":true,"positionAvailable":true,"positionUpdatedAtUnixMs":1700000001000}"#.data(using: .utf8)!
         let fromCamel = try JSONDecoder().decode(NowPlayingInfo.self, from: camelJson)
         #expect(fromCamel.title == "Camel")
         #expect(fromCamel.artist == "A")
         #expect(fromCamel.playing)
+        #expect(fromCamel.canSeek)
+        #expect(fromCamel.positionAvailable)
+        #expect(fromCamel.positionUpdatedAtUnixMs == 1_700_000_001_000)
 
         let ctrl = HostControlState(
             enabled: true,
@@ -93,6 +103,11 @@ struct RemoteControlTests {
         let disabledRes = await disabled.execute(action: "play", level: nil, delta: nil, muted: nil)
         #expect(!disabledRes.ok)
         #expect(disabledRes.state?.enabled == false)
+        #expect(disabledRes.state?.volume.available == false)
+
+        let disabledSeek = await disabled.execute(action: "seek", level: nil, delta: nil, muted: nil, position: 30)
+        #expect(!disabledSeek.ok)
+        #expect(disabledSeek.state?.enabled == false)
 
         let service = HostControlService(
             options: BroadcastOptions(remoteControlEnabled: true),
@@ -105,10 +120,19 @@ struct RemoteControlTests {
         let badVolHigh = await service.execute(action: "volume", level: 1.5, delta: nil, muted: nil)
         let badVolNan = await service.execute(action: "volume", level: .nan, delta: nil, muted: nil)
         let badStep = await service.execute(action: "volume-step", level: nil, delta: 2.0, muted: nil)
+        let badSeekNeg = await service.execute(action: "seek", level: nil, delta: nil, muted: nil, position: -5)
+        let badSeekNil = await service.execute(action: "seek", level: nil, delta: nil, muted: nil, position: nil)
         #expect(!badAction.ok)
         #expect(!badVolHigh.ok)
         #expect(!badVolNan.ok)
         #expect(!badStep.ok)
+        #expect(!badSeekNeg.ok)
+        #expect(!badSeekNil.ok)
+
+        let seekRes = await service.execute(action: "seek", level: nil, delta: nil, muted: nil, position: 88.5)
+        #expect(seekRes.ok)
+        #expect(abs((seekRes.nowPlaying?.positionSeconds ?? -1) - 88.5) <= 0.001)
+        #expect(abs((mockNP.lastSeekPosition ?? -1) - 88.5) <= 0.001)
 
         let playRes = await service.execute(action: "play", level: nil, delta: nil, muted: nil)
         #expect(playRes.ok)
@@ -183,6 +207,31 @@ struct RemoteControlTests {
         #expect(sharedVol.stopCalls == 0)
     }
 
+    @Test("HostControlService keeps volume available whenever remoteControlEnabled=true even before volume controller populates")
+    func volumeAlwaysAvailableWhenRemoteControlEnabled() async {
+        let mockNP = MockNowPlayingProvider()
+        let emptyVol = MockSpeakerVolumeController(initial: nil)
+        let service = HostControlService(
+            options: BroadcastOptions(remoteControlEnabled: true),
+            nowPlayingProvider: mockNP,
+            volumeControllerFactory: { _ in emptyVol }
+        )
+        service.start()
+        #expect(service.controlState.enabled)
+        #expect(service.controlState.volume.available)
+
+        let volRes = await service.execute(action: "volume", level: 0.42, delta: nil, muted: nil)
+        #expect(volRes.ok)
+        #expect(volRes.state?.volume.available == true)
+        #expect(abs((volRes.state?.volume.level ?? -1) - 0.42) <= 0.001)
+
+        let muteRes = await service.execute(action: "mute-toggle", level: nil, delta: nil, muted: nil)
+        #expect(muteRes.ok)
+        #expect(muteRes.state?.volume.available == true)
+        #expect(muteRes.state?.volume.muted == true)
+        await service.stop()
+    }
+
     @Test("ClientDetailRow 15 labels match spec order")
     func clientDetailRow15Labels() {
         #expect(
@@ -217,7 +266,10 @@ private final class MockNowPlayingProvider: NowPlayingProviderProtocol, @uncheck
     private let tracks = ["Track 1", "Track 2", "Track 3"]
     private var idx = 0
     private var playing = false
+    private var position: Double = 15
+    private var updatedAtMs: Int64 = 1_700_000_000_000
     var actions: [String] = []
+    var lastSeekPosition: Double?
     var onChanged: (@Sendable (NowPlayingInfo) -> Void)?
 
     var current: NowPlayingInfo {
@@ -229,11 +281,16 @@ private final class MockNowPlayingProvider: NowPlayingProviderProtocol, @uncheck
             album: "Album",
             source: "mock.app",
             playing: playing,
+            positionSeconds: position,
+            durationSeconds: 200,
             hasSession: true,
             canPlay: true,
             canPause: true,
             canPrevious: true,
-            canNext: true
+            canNext: true,
+            canSeek: true,
+            positionAvailable: true,
+            positionUpdatedAtUnixMs: updatedAtMs
         )
     }
 
@@ -242,7 +299,7 @@ private final class MockNowPlayingProvider: NowPlayingProviderProtocol, @uncheck
     func stop() async {}
     func triggerRefresh() {}
 
-    func control(action: String) async -> HostControlResult {
+    func control(action: String, positionSeconds: Double? = nil) async -> HostControlResult {
         lock.withLock {
             actions.append(action)
             switch action {
@@ -251,6 +308,13 @@ private final class MockNowPlayingProvider: NowPlayingProviderProtocol, @uncheck
             case "toggle": playing.toggle()
             case "next": idx = (idx + 1) % tracks.count
             case "previous": idx = (idx - 1 + tracks.count) % tracks.count
+            case "seek":
+                if let pos = positionSeconds {
+                    let clamped = min(max(0, pos), 200)
+                    position = clamped
+                    lastSeekPosition = clamped
+                    updatedAtMs = Int64(Date().timeIntervalSince1970 * 1000)
+                }
             default: break
             }
         }

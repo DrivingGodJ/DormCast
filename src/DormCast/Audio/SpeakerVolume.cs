@@ -27,4 +27,11 @@ public static class SpeakerVolume
         device.AudioEndpointVolume.MasterVolumeLevelScalar = level;
         if (level > 0) device.AudioEndpointVolume.Mute = false;
     }
+    public static void SetMute(string deviceId, bool muted)
+    {
+        var selected = AudioDevices.RenderDevices().FirstOrDefault(d => d.Id == deviceId && !d.IsVirtual)
+            ?? throw new ArgumentException("实际扬声器已不可用，请刷新音频设备。");
+        using var enumerator = new MMDeviceEnumerator(); using var device = enumerator.GetDevice(selected.Id);
+        device.AudioEndpointVolume.Mute = muted;
+    }
 }

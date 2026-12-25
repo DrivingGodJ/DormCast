@@ -18,7 +18,8 @@ public sealed class ClientSession(WebSocket socket, BroadcastServer server, IPAd
     readonly CancellationTokenSource _stop = new();
     ListenerPeer? _peer;
     JsonElement? _metrics;
-    bool _background, _authenticated;
+    bool _background;
+    volatile bool _authenticated;
     volatile bool _compensationReady;
     double? _baseLatency;
     double? _metricsAt, _measuredAt;
@@ -56,11 +57,11 @@ public sealed class ClientSession(WebSocket socket, BroadcastServer server, IPAd
                 return;
             }
             Name = hello.TryGetProperty("name", out var name) ? new string((name.GetString() ?? "浏览器").Where(c => !char.IsControl(c)).Take(80).ToArray()) : "浏览器";
-            _authenticated = true;
-            writer = WriteLoopAsync(ct);
             var initialSync = server.Synchronization.GetState(server.NowMs);
             var initialHoldMs = server.Options.SyncEnabled ? Math.Clamp(initialSync.PlayoutTargetMs - 110, 0, 1800) : 0;
             Send(new { type = "welcome", id = Id, name = server.Options.Name, bufferMs = server.Options.BufferMs, frameMs = server.Options.FrameMs, bitrate = AudioEngine.BitrateBps, sampleRate = 48000, serverMs = server.NowMs, syncEnabled = server.Options.SyncEnabled, serverCompensation = true, syncTargetMs = initialSync.TargetMs, timelineStartMs = AudioEngine.TimelineStartMs, localMonitorOnly = LocalPreview, nowPlaying = server.NowPlaying, hostControl = server.HostControl });
+            _authenticated = true;
+            writer = WriteLoopAsync(ct);
             _peer = new ListenerPeer(server.Interface, signalAddress, server.Options.FrameMs, initialHoldMs) { Signal = Send };
             heartbeat = HeartbeatAsync(ct);
             using var negotiate = CancellationTokenSource.CreateLinkedTokenSource(ct);
@@ -158,7 +159,10 @@ public sealed class ClientSession(WebSocket socket, BroadcastServer server, IPAd
         float? level = message.TryGetProperty("level", out var l) && l.ValueKind == JsonValueKind.Number && l.TryGetSingle(out var lf) ? lf : null;
         float? delta = message.TryGetProperty("delta", out var d) && d.ValueKind == JsonValueKind.Number && d.TryGetSingle(out var df) ? df : null;
         bool? muted = message.TryGetProperty("muted", out var m) && (m.ValueKind == JsonValueKind.True || m.ValueKind == JsonValueKind.False) ? m.GetBoolean() : null;
-        var result = await server.ControlAsync(action, level, delta, muted, ct).ConfigureAwait(false);
+        double? position = message.TryGetProperty("position", out var p) && p.ValueKind == JsonValueKind.Number && p.TryGetDouble(out var pd) ? pd
+            : message.TryGetProperty("positionSeconds", out var ps) && ps.ValueKind == JsonValueKind.Number && ps.TryGetDouble(out var psd) ? psd
+            : null;
+        var result = await server.ControlAsync(action, level, delta, muted, position, ct).ConfigureAwait(false);
         Send(new { type = "control-result", ok = result.Ok, action = result.Action, message = result.Message, hostControl = result.State ?? server.HostControl, nowPlaying = result.NowPlaying ?? server.NowPlaying });
         if (result.Ok) server.NotifyHostStateChanged(Id);
     }

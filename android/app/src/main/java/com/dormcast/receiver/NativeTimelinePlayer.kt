@@ -48,13 +48,35 @@ data class PlayerUiState(
     val songAlbum: String = "",
     val hostPlaying: Boolean = false,
     val hostHasSession: Boolean = false,
+    val canPlay: Boolean = false,
+    val canPause: Boolean = false,
+    val canPrevious: Boolean = false,
+    val canNext: Boolean = false,
+    val positionSeconds: Double = 0.0,
+    val durationSeconds: Double = 0.0,
+    val positionAvailable: Boolean = false,
+    val canSeek: Boolean = false,
+    val positionUpdatedAtUnixMs: Long = 0L,
     val remoteEnabled: Boolean = false,
     val volumeAvailable: Boolean = false,
     val volumeLevel: Float = 0.5f,
     val volumeMuted: Boolean = false,
     val coverBitmap: Bitmap? = null,
     val remoteFeedback: String? = null
-)
+) {
+    fun interpolatedPositionSeconds(nowWallMs: Long = System.currentTimeMillis()): Double {
+        if (!positionAvailable || durationSeconds <= 0.0) return 0.0
+        var pos = positionSeconds.coerceAtLeast(0.0)
+        if (hostPlaying && positionUpdatedAtUnixMs > 0L) {
+            val elapsedSec = (nowWallMs - positionUpdatedAtUnixMs).coerceAtLeast(0L) / 1000.0
+            pos += elapsedSec
+        }
+        return pos.coerceIn(0.0, durationSeconds)
+    }
+
+    fun canRemoteSeek(): Boolean =
+        connected && remoteEnabled && positionAvailable && canSeek && durationSeconds > 0.0
+}
 
 class NativeTimelinePlayer(
     private val context: Context,
@@ -152,7 +174,13 @@ class NativeTimelinePlayer(
         updateState { copy(statusTitle = "正在重连", statusDetail = "${room.host}:${room.port}") }
     }
 
-    fun sendControl(action: String, level: Float? = null, delta: Float? = null, muted: Boolean? = null) {
+    fun sendControl(
+        action: String,
+        level: Float? = null,
+        delta: Float? = null,
+        muted: Boolean? = null,
+        position: Double? = null
+    ) {
         val sock = activeSocket ?: return
         val json = JSONObject().apply {
             put("type", "control")
@@ -160,6 +188,7 @@ class NativeTimelinePlayer(
             if (level != null) put("level", level.toDouble())
             if (delta != null) put("delta", delta.toDouble())
             if (muted != null) put("muted", muted)
+            if (position != null && position.isFinite()) put("position", position)
         }
         sock.send(json.toString())
     }
@@ -374,12 +403,42 @@ class NativeTimelinePlayer(
         }
     }
 
+    private fun JSONObject.optBoolDual(camel: String, pascal: String, default: Boolean): Boolean = when {
+        has(camel) && !isNull(camel) -> optBoolean(camel, default)
+        has(pascal) && !isNull(pascal) -> optBoolean(pascal, default)
+        else -> default
+    }
+
+    private fun JSONObject.optDoubleDual(camel: String, pascal: String, default: Double): Double {
+        val raw = when {
+            has(camel) && !isNull(camel) -> optDouble(camel, default)
+            has(pascal) && !isNull(pascal) -> optDouble(pascal, default)
+            else -> default
+        }
+        return if (raw.isFinite()) raw else default
+    }
+
+    private fun JSONObject.optLongDual(camel: String, pascal: String, default: Long): Long = when {
+        has(camel) && !isNull(camel) -> optLong(camel, default)
+        has(pascal) && !isNull(pascal) -> optLong(pascal, default)
+        else -> default
+    }
+
     private fun updateFromMetadata(np: JSONObject?, hc: JSONObject?) {
         var nextTitle = uiState.songTitle
         var nextArtist = uiState.songArtist
         var nextAlbum = uiState.songAlbum
         var nextPlaying = uiState.hostPlaying
         var nextHasSession = uiState.hostHasSession
+        var nextCanPlay = uiState.canPlay
+        var nextCanPause = uiState.canPause
+        var nextCanPrevious = uiState.canPrevious
+        var nextCanNext = uiState.canNext
+        var nextPositionSeconds = uiState.positionSeconds
+        var nextDurationSeconds = uiState.durationSeconds
+        var nextPositionAvailable = uiState.positionAvailable
+        var nextCanSeek = uiState.canSeek
+        var nextPositionUpdatedAtUnixMs = uiState.positionUpdatedAtUnixMs
         var coverRev: String? = lastCoverRevision
 
         if (np != null) {
@@ -389,8 +448,23 @@ class NativeTimelinePlayer(
             nextTitle = if (rawTitle.isNotBlank()) rawTitle else "系统声音"
             nextArtist = if (rawArtist.isNotBlank()) rawArtist else "等待媒体信息"
             nextAlbum = rawAlbum
-            nextPlaying = np.optBoolean("playing", np.optBoolean("Playing", false))
-            nextHasSession = np.optBoolean("hasSession", np.optBoolean("HasSession", false))
+            nextPlaying = np.optBoolDual("playing", "Playing", false)
+            nextHasSession = np.optBoolDual("hasSession", "HasSession", false)
+            nextCanPlay = np.optBoolDual("canPlay", "CanPlay", true)
+            nextCanPause = np.optBoolDual("canPause", "CanPause", true)
+            nextCanPrevious = np.optBoolDual("canPrevious", "CanPrevious", true)
+            nextCanNext = np.optBoolDual("canNext", "CanNext", true)
+            nextDurationSeconds = np.optDoubleDual("durationSeconds", "DurationSeconds", 0.0).coerceAtLeast(0.0)
+            val rawPos = np.optDoubleDual("positionSeconds", "PositionSeconds", 0.0).coerceAtLeast(0.0)
+            nextPositionSeconds = if (nextDurationSeconds > 0.0) rawPos.coerceAtMost(nextDurationSeconds) else rawPos
+            nextPositionAvailable = np.optBoolDual("positionAvailable", "PositionAvailable", false) && nextDurationSeconds > 0.0
+            nextCanSeek = np.optBoolDual("canSeek", "CanSeek", false)
+            val rawUpdatedAt = np.optLongDual("positionUpdatedAtUnixMs", "PositionUpdatedAtUnixMs", 0L)
+            nextPositionUpdatedAtUnixMs = when {
+                rawUpdatedAt > 0L -> rawUpdatedAt
+                nextPositionAvailable -> System.currentTimeMillis()
+                else -> 0L
+            }
             val rev = np.optString("coverRevision", np.optString("CoverRevision", "")).takeIf { it.isNotBlank() && it != "null" }
             coverRev = rev
         }
@@ -400,12 +474,12 @@ class NativeTimelinePlayer(
         var nextVolLevel = uiState.volumeLevel
         var nextVolMuted = uiState.volumeMuted
         if (hc != null) {
-            nextRemoteEnabled = hc.optBoolean("enabled", hc.optBoolean("Enabled", false))
+            nextRemoteEnabled = hc.optBoolDual("enabled", "Enabled", false)
             val vol = hc.optJSONObject("volume") ?: hc.optJSONObject("Volume")
             if (vol != null) {
-                nextVolAvailable = vol.optBoolean("available", vol.optBoolean("Available", false))
-                nextVolLevel = vol.optDouble("level", vol.optDouble("Level", 0.5)).toFloat().coerceIn(0f, 1f)
-                nextVolMuted = vol.optBoolean("muted", vol.optBoolean("Muted", false))
+                nextVolAvailable = vol.optBoolDual("available", "Available", false)
+                nextVolLevel = vol.optDoubleDual("level", "Level", 0.5).toFloat().coerceIn(0f, 1f)
+                nextVolMuted = vol.optBoolDual("muted", "Muted", false)
             }
         }
 
@@ -420,6 +494,15 @@ class NativeTimelinePlayer(
                 songAlbum = nextAlbum,
                 hostPlaying = nextPlaying,
                 hostHasSession = nextHasSession,
+                canPlay = nextCanPlay,
+                canPause = nextCanPause,
+                canPrevious = nextCanPrevious,
+                canNext = nextCanNext,
+                positionSeconds = nextPositionSeconds,
+                durationSeconds = nextDurationSeconds,
+                positionAvailable = nextPositionAvailable,
+                canSeek = nextCanSeek,
+                positionUpdatedAtUnixMs = nextPositionUpdatedAtUnixMs,
                 remoteEnabled = nextRemoteEnabled,
                 volumeAvailable = nextVolAvailable,
                 volumeLevel = nextVolLevel,

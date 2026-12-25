@@ -39,8 +39,8 @@ public sealed class BroadcastServer(BroadcastOptions options, LanInterface nic, 
     public string BaseUrl => $"http://{nic.Address}:{options.Port}";
     public string JoinUrl => $"http://{_identity.HostName}:{options.Port}/#join={_identity.Token}";
     public string IpJoinUrl => $"{BaseUrl}/#join={_identity.Token}";
-    public Task<HostControlResult> ControlAsync(string action, float? level, float? delta, bool? muted, CancellationToken ct) =>
-        _control.ExecuteAsync(action, level, delta, muted, ct);
+    public Task<HostControlResult> ControlAsync(string action, float? level, float? delta, bool? muted, double? position = null, CancellationToken ct = default) =>
+        _control.ExecuteAsync(action, level, delta, muted, position, ct);
     public void NotifyHostStateChanged(string? excludeSessionId = null)
     {
         foreach (var client in _clients.Values)

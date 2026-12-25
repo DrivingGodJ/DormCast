@@ -366,9 +366,45 @@
                         android:textStyle="bold" />
 
                     <LinearLayout
+                        android:id="@+id/hostProgressRow"
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
                         android:layout_marginTop="12dp"
+                        android:gravity="center_vertical"
+                        android:orientation="horizontal">
+
+                        <TextView
+                            android:id="@+id/txtHostElapsed"
+                            android:layout_width="46dp"
+                            android:layout_height="wrap_content"
+                            android:gravity="start"
+                            android:text="--:--"
+                            android:textColor="@color/dc_muted"
+                            android:textSize="12sp" />
+
+                        <SeekBar
+                            android:id="@+id/seekHostProgress"
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_marginHorizontal="6dp"
+                            android:layout_weight="1"
+                            android:enabled="false"
+                            android:max="1000" />
+
+                        <TextView
+                            android:id="@+id/txtHostDuration"
+                            android:layout_width="46dp"
+                            android:layout_height="wrap_content"
+                            android:gravity="end"
+                            android:text="--:--"
+                            android:textColor="@color/dc_muted"
+                            android:textSize="12sp" />
+                    </LinearLayout>
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="10dp"
                         android:orientation="horizontal">
 
                         <Button

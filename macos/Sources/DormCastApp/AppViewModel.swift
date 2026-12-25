@@ -80,6 +80,7 @@ public final class AppViewModel: ObservableObject {
     @Published public var audioSnapshot: AudioEngineSnapshot = .idle
     @Published public var clients: [ClientSnapshot] = []
     @Published public var nowPlaying: NowPlayingInfo = .empty
+    @Published public var hostPositionSeconds: Double = 0
     @Published public var coverImage: NSImage?
     @Published public var broadcastPalette: DormCastThemePalette = .classic
     @Published public var peakLevel: Double = 0
@@ -108,6 +109,7 @@ public final class AppViewModel: ObservableObject {
     @Published public var rxOutputDeviceId: String?
     @Published public var rxHardwareCorrectionMs: Int = 0
     @Published public var rxRemoteVolumePercent: Double = 50
+    @Published public var rxPositionSeconds: Double = 0
     @Published public var rxRemoteFeedback: String = ""
 
     // MARK: - Settings & Updates
@@ -136,6 +138,8 @@ public final class AppViewModel: ObservableObject {
     private var lastVolumeInputAt: Date = .distantPast
     private var lastRxVolumeInputAt: Date = .distantPast
     private var rxVolumeDragging = false
+    private var rxProgressDragging = false
+    private var lastRxSeekAt: Date = .distantPast
     private var loadedCoverRevision: String?
     private var loadedRxCoverRevision: String?
     private var lastQRSource: String?
@@ -492,7 +496,7 @@ public final class AppViewModel: ObservableObject {
     // MARK: - Host Media & Volume Controls
 
     public func sendHostMediaAction(_ action: HostControlAction) async {
-        let result = await backend.executeHostControl(action: action.rawValue, level: nil, delta: nil, muted: nil)
+        let result = await backend.executeHostControl(action: action.rawValue, level: nil, delta: nil, muted: nil, position: nil)
         if let message = result.message, !message.isEmpty {
             statusDetail = message
         }
@@ -584,6 +588,9 @@ public final class AppViewModel: ObservableObject {
         loadedRxCoverRevision = nil
         rxCoverImage = nil
         rxPalette = .classicAdapted(for: currentColorScheme)
+        rxPositionSeconds = 0
+        rxProgressDragging = false
+        lastRxSeekAt = .distantPast
         rxRemoteFeedback = ""
         statusDetail = "已断开接收"
         onMenuBarStateChanged?()
@@ -614,13 +621,13 @@ public final class AppViewModel: ObservableObject {
 
     public func sendReceiverRemoteControl(_ action: HostControlAction) async {
         guard isReceiving else { return }
-        await backend.sendReceiverControl(action: action.rawValue, level: nil, delta: nil, muted: nil)
+        await backend.sendReceiverControl(action: action.rawValue, level: nil, delta: nil, muted: nil, position: nil)
     }
 
     public func toggleReceiverRemoteMute() async {
         guard isReceiving else { return }
         let targetMute = !receiverSnapshot.hostControl.volume.muted
-        await backend.sendReceiverControl(action: HostControlAction.mute.rawValue, level: nil, delta: nil, muted: targetMute)
+        await backend.sendReceiverControl(action: HostControlAction.mute.rawValue, level: nil, delta: nil, muted: targetMute, position: nil)
     }
 
     public func setReceiverRemoteVolumePercent(_ percent: Double, dragging: Bool) {
@@ -629,8 +636,44 @@ public final class AppViewModel: ObservableObject {
         rxRemoteVolumePercent = clamped
         lastRxVolumeInputAt = Date()
         Task {
-            await backend.sendReceiverControl(action: HostControlAction.volume.rawValue, level: Float(clamped / 100.0), delta: nil, muted: nil)
+            await backend.sendReceiverControl(action: HostControlAction.volume.rawValue, level: Float(clamped / 100.0), delta: nil, muted: nil, position: nil)
         }
+    }
+
+    public func updateReceiverSeekPreview(_ seconds: Double, dragging: Bool) {
+        rxProgressDragging = dragging
+        let duration = max(0, receiverSnapshot.nowPlaying.durationSeconds)
+        let clamped = min(duration, max(0, seconds.isFinite ? seconds : 0))
+        rxPositionSeconds = clamped
+        if !dragging {
+            lastRxSeekAt = Date()
+            Task {
+                await sendReceiverSeek(clamped)
+            }
+        }
+    }
+
+    public func sendReceiverSeek(_ seconds: Double) async {
+        guard isReceiving else { return }
+        let np = receiverSnapshot.nowPlaying
+        guard receiverSnapshot.connected,
+              receiverSnapshot.hostControl.enabled,
+              np.positionAvailable,
+              np.canSeek,
+              np.durationSeconds > 0,
+              seconds.isFinite else {
+            return
+        }
+        let clamped = min(max(0, seconds), np.durationSeconds)
+        lastRxSeekAt = Date()
+        rxPositionSeconds = clamped
+        await backend.sendReceiverControl(
+            action: HostControlAction.seek.rawValue,
+            level: nil,
+            delta: nil,
+            muted: nil,
+            position: clamped
+        )
     }
 
     // MARK: - Updates & Diagnostics
@@ -705,6 +748,11 @@ public final class AppViewModel: ObservableObject {
         audioSnapshot = status.audioSnapshot
         clients = status.clients
         nowPlaying = status.nowPlaying
+        if status.nowPlaying.positionAvailable && status.nowPlaying.durationSeconds > 0 {
+            hostPositionSeconds = status.nowPlaying.interpolatedPositionSeconds()
+        } else {
+            hostPositionSeconds = 0
+        }
         peakLevel = status.audioSnapshot.peak
         conflictingAudioMixers = status.conflictingAudioMixers
 
@@ -753,10 +801,17 @@ public final class AppViewModel: ObservableObject {
         if isReceiving {
             let snap = backend.receiverSnapshot()
             receiverSnapshot = snap
-            if snap.connected && snap.hostControl.enabled && snap.hostControl.volume.available {
+            if snap.connected && snap.hostControl.enabled {
                 if !rxVolumeDragging && Date().timeIntervalSince(lastRxVolumeInputAt) > 0.6 {
                     rxRemoteVolumePercent = Double(round(snap.hostControl.volume.level * 100))
                 }
+            }
+            if snap.connected && snap.nowPlaying.positionAvailable && snap.nowPlaying.durationSeconds > 0 {
+                if !rxProgressDragging && Date().timeIntervalSince(lastRxSeekAt) > 0.65 {
+                    rxPositionSeconds = snap.nowPlaying.interpolatedPositionSeconds()
+                }
+            } else if !rxProgressDragging {
+                rxPositionSeconds = 0
             }
             if let feedback = snap.lastControlFeedback, !feedback.isEmpty {
                 rxRemoteFeedback = feedback
@@ -826,5 +881,10 @@ public final class AppViewModel: ObservableObject {
             return String(format: "%d:%02d:%02d", h, m, s)
         }
         return String(format: "%02d:%02d", m, s)
+    }
+
+    public static func formatTrackTime(_ seconds: Double) -> String {
+        guard seconds.isFinite, seconds >= 0 else { return "--:--" }
+        return formatElapsed(seconds)
     }
 }

@@ -296,6 +296,7 @@ public sealed partial class MainWindow : Window
             _rxNextBtn.IsEnabled = false;
             _rxMuteBtn.IsEnabled = false;
             _rxVolumeSlider.IsEnabled = false;
+            _rxProgressSlider.IsEnabled = false;
         }
         else
         {
@@ -470,6 +471,19 @@ public sealed partial class MainWindow : Window
             SetText(_song, string.IsNullOrWhiteSpace(info.Title) ? "等待播放" : info.Title);
             SetText(_artist, info.Artist);
             SetText(_album, info.Album);
+            if (info.PositionAvailable && double.IsFinite(info.DurationSeconds) && info.DurationSeconds > 0)
+            {
+                var pos = EstimateLivePosition(info);
+                _hostProgressRow.Visibility = Visibility.Visible;
+                _hostProgressBar.Maximum = info.DurationSeconds;
+                _hostProgressBar.Value = pos;
+                SetText(_hostPositionText, FormatTime(pos));
+                SetText(_hostDurationText, FormatTime(info.DurationSeconds));
+            }
+            else
+            {
+                _hostProgressRow.Visibility = Visibility.Collapsed;
+            }
             if (_coverRevision != info.CoverRevision)
             {
                 _coverRevision = info.CoverRevision;

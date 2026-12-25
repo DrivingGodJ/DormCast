@@ -177,14 +177,16 @@ static class TimelineStreamChecks
         var gotWelcome = false;
         var gotPong = false;
         var gotControl = false;
+        var gotSeek = false;
         var binaryDecodedCount = 0;
         var sentPing = false;
         var sentReport = false;
         var sentControl = false;
+        var sentSeek = false;
         using var decoder = OpusCodecFactory.CreateDecoder(48000, 2);
         var pcmScratch = new float[1920 * 2];
 
-        while (!(gotWelcome && gotPong && gotControl && binaryDecodedCount >= 3))
+        while (!(gotWelcome && gotPong && gotControl && gotSeek && binaryDecodedCount >= 3))
         {
             var (msgType, len) = await RecvAsync();
             if (msgType == WebSocketMessageType.Binary)
@@ -213,9 +215,22 @@ static class TimelineStreamChecks
                         gotPong = true;
                         break;
                     case "control-result":
-                        Check(root.GetProperty("ok").GetBoolean() && mockCtrl.PlayCalled,
-                            "/stream forwards host control commands and returns control-result");
-                        gotControl = true;
+                        var ctrlAction = root.GetProperty("action").GetString();
+                        if (ctrlAction == "play")
+                        {
+                            Check(root.GetProperty("ok").GetBoolean() && mockCtrl.PlayCalled,
+                                "/stream forwards host control commands and returns control-result");
+                            gotControl = true;
+                        }
+                        else if (ctrlAction == "seek")
+                        {
+                            Check(root.GetProperty("ok").GetBoolean()
+                                && mockCtrl.SeekCalled
+                                && Math.Abs(mockCtrl.LastSeekPosition - 64.25) < 0.001
+                                && Math.Abs(root.GetProperty("nowPlaying").GetProperty("PositionSeconds").GetDouble() - 64.25) < 0.001,
+                                "/stream forwards seek control with position and returns updated nowPlaying");
+                            gotSeek = true;
+                        }
                         break;
                 }
             }
@@ -234,6 +249,11 @@ static class TimelineStreamChecks
             {
                 sentControl = true;
                 await ws.SendAsync(JsonSerializer.SerializeToUtf8Bytes(new { type = "control", action = "play" }), WebSocketMessageType.Text, true, deadline.Token);
+            }
+            if (gotWelcome && !sentSeek)
+            {
+                sentSeek = true;
+                await ws.SendAsync(JsonSerializer.SerializeToUtf8Bytes(new { type = "control", action = "seek", position = 64.25 }), WebSocketMessageType.Text, true, deadline.Token);
             }
         }
 
@@ -306,20 +326,79 @@ static class TimelineStreamChecks
         }
 
         await host.StopAsync();
+
+        // /stream with RemoteControlEnabled = false rejects seek and reports Volume.Available = false
+        await using (var disabledHost = new BroadcastHost())
+        {
+            var disabledCtrl = new MockStreamControl(enabled: false);
+            await disabledHost.StartAsync(new BroadcastOptions(Port: 18099, RemoteControlEnabled: false), nic, disabledCtrl);
+            var disabledUri = new Uri(disabledHost.IpJoinUrl!);
+            using var dws = new ClientWebSocket();
+            await dws.ConnectAsync(new Uri($"ws://{disabledUri.Authority}/stream"), deadline.Token);
+            await dws.SendAsync(JsonSerializer.SerializeToUtf8Bytes(new { type = "hello", token = disabledUri.Fragment[6..], name = "禁用控制检查" }), WebSocketMessageType.Text, true, deadline.Token);
+            var gotDisabledWelcome = false;
+            var gotDisabledSeek = false;
+            var dBuf = new byte[65536];
+            while (!(gotDisabledWelcome && gotDisabledSeek))
+            {
+                var dLen = 0;
+                ValueWebSocketReceiveResult r;
+                do
+                {
+                    r = await dws.ReceiveAsync(dBuf.AsMemory(dLen), deadline.Token);
+                    dLen += r.Count;
+                } while (!r.EndOfMessage);
+                if (r.MessageType != WebSocketMessageType.Text) continue;
+                using var doc = JsonDocument.Parse(dBuf.AsMemory(0, dLen));
+                var root = doc.RootElement;
+                var msgType = root.GetProperty("type").GetString();
+                if (msgType == "welcome")
+                {
+                    var hc = root.GetProperty("hostControl");
+                    Check(!hc.GetProperty("Enabled").GetBoolean() && !hc.GetProperty("Volume").GetProperty("Available").GetBoolean(),
+                        "/stream welcome reports Enabled=false and Volume.Available=false when remote control disabled");
+                    gotDisabledWelcome = true;
+                    await dws.SendAsync(JsonSerializer.SerializeToUtf8Bytes(new { type = "control", action = "seek", position = 30.0 }), WebSocketMessageType.Text, true, deadline.Token);
+                }
+                else if (msgType == "control-result" && root.GetProperty("action").GetString() == "seek")
+                {
+                    Check(!root.GetProperty("ok").GetBoolean() && !disabledCtrl.SeekCalled,
+                        "/stream rejects seek command when RemoteControlEnabled is false");
+                    gotDisabledSeek = true;
+                }
+            }
+            await dws.CloseOutputAsync(WebSocketCloseStatus.NormalClosure, "done", deadline.Token);
+            await disabledHost.StopAsync();
+        }
         Check(true, "/stream integration check shuts down cleanly");
     }
 
-    sealed class MockStreamControl : IHostController
+    sealed class MockStreamControl(bool enabled = true) : IHostController
     {
+        double _position = 10;
+        long _positionUpdatedAt = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
         public bool PlayCalled { get; private set; }
-        public NowPlayingInfo NowPlaying => NowPlayingInfo.Empty;
-        public HostControlState ControlState => new(true, new(true, 0.5f, false, "Mock Speaker"));
+        public bool SeekCalled { get; private set; }
+        public double LastSeekPosition { get; private set; }
+        public NowPlayingInfo NowPlaying => new("Stream Track", "Stream Artist", "Stream Album", "stream.app", true, null, _position, 240, true, true, true, true, true, true, true, _positionUpdatedAt);
+        public HostControlState ControlState => new(enabled, new(enabled, 0.5f, false, enabled ? "Mock Speaker" : null));
         public event Action? StateChanged { add { } remove { } }
         public void Start() { }
         public CoverImage? Cover(string revision) => null;
-        public Task<HostControlResult> ExecuteAsync(string action, float? level, float? delta, bool? muted, CancellationToken ct = default)
+        public Task<HostControlResult> ExecuteAsync(string action, float? level, float? delta, bool? muted, double? position = null, CancellationToken ct = default)
         {
+            if (!enabled)
+                return Task.FromResult(new HostControlResult(false, action, "主机未开启浏览器远程控制", ControlState, NowPlaying));
             if (action == "play") PlayCalled = true;
+            if (action == "seek")
+            {
+                if (position is not { } sec || !double.IsFinite(sec) || sec < 0)
+                    return Task.FromResult(new HostControlResult(false, action, "进度时间无效", ControlState, NowPlaying));
+                SeekCalled = true;
+                LastSeekPosition = Math.Clamp(sec, 0, 240);
+                _position = LastSeekPosition;
+                _positionUpdatedAt = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            }
             return Task.FromResult(new HostControlResult(true, action, "已执行", ControlState, NowPlaying));
         }
         public ValueTask DisposeAsync() => ValueTask.CompletedTask;

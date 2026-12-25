@@ -64,6 +64,8 @@ static class CoverThemeChecks
         readonly DemoTrack[] _tracks;
         int _index;
         bool _playing = true;
+        double _position = 42;
+        long _positionUpdatedAt = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
         float _level = 0.65f;
         bool _muted;
 
@@ -110,22 +112,28 @@ static class CoverThemeChecks
             get
             {
                 var t = _tracks[_index];
-                return new(t.Title, t.Artist, t.Album, "demo.player", _playing, t.Cover?.Revision, 42, 240, true, true, true, true, true);
+                return new(t.Title, t.Artist, t.Album, "demo.player", _playing, t.Cover?.Revision, _position, 240, true, true, true, true, true, true, true, _positionUpdatedAt);
             }
         }
         public HostControlState ControlState => new(true, new HostVolumeState(true, _level, _muted, "Demo Speaker"));
         public CoverImage? Cover(string revision) => _tracks.Select(t => t.Cover).FirstOrDefault(c => c?.Revision == revision);
         public void Start() { }
 
-        public Task<HostControlResult> ExecuteAsync(string action, float? level, float? delta, bool? muted, CancellationToken ct = default)
+        public Task<HostControlResult> ExecuteAsync(string action, float? level, float? delta, bool? muted, double? position = null, CancellationToken ct = default)
         {
             switch (action)
             {
-                case "play": _playing = true; break;
-                case "pause": _playing = false; break;
-                case "toggle": _playing = !_playing; break;
-                case "next": _index = (_index + 1) % _tracks.Length; break;
-                case "previous": _index = (_index - 1 + _tracks.Length) % _tracks.Length; break;
+                case "play": _playing = true; _positionUpdatedAt = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(); break;
+                case "pause": _playing = false; _positionUpdatedAt = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(); break;
+                case "toggle": _playing = !_playing; _positionUpdatedAt = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(); break;
+                case "next": _index = (_index + 1) % _tracks.Length; _position = 0; _positionUpdatedAt = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(); break;
+                case "previous": _index = (_index - 1 + _tracks.Length) % _tracks.Length; _position = 0; _positionUpdatedAt = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(); break;
+                case "seek":
+                    if (position is not { } sec || !double.IsFinite(sec) || sec < 0)
+                        return Task.FromResult(new HostControlResult(false, action, "无效进度", ControlState, NowPlaying));
+                    _position = Math.Clamp(sec, 0, 240);
+                    _positionUpdatedAt = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+                    break;
                 case "volume": if (level is { } v) { _level = Math.Clamp(v, 0f, 1f); if (v > 0) _muted = false; } break;
                 case "volume-step": if (delta is { } d) { _level = Math.Clamp(_level + d, 0f, 1f); if (_level > 0) _muted = false; } break;
                 case "mute": _muted = muted ?? !_muted; break;

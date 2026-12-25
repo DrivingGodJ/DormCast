@@ -25,7 +25,7 @@
   const clientName = window.DormCastAndroid ? 'Android 安卓客户端' : /iPhone|iPad/.test(navigator.userAgent) ? 'iPhone / iPad' : /Android/.test(navigator.userAgent) ? 'Android 浏览器' : /Macintosh/.test(navigator.userAgent) ? 'Mac 浏览器' : '电脑浏览器';
   const { SourceClock, sourceLatency, delayPlan, evaluateSyncGate } = window.DormCastSync;
   let ws, pc, audioContext, source, gain, fallback, stream, silentSink, delayNode, mediaOutput, mediaDestination;
-  let generation = 0, retryTimer, statsTimer, pingTimer, syncTimer, fadeTimer = null, retries = 0, ended = false, paused = false;
+  let generation = 0, retryTimer, statsTimer, pingTimer, syncTimer, progressTimer, fadeTimer = null, retries = 0, ended = false, paused = false;
   let previous = null, candidates = [], targetMs = 60, connected = false, hinted = false;
   let sourceClock = new SourceClock(), syncEnabled = true, commonTargetMs = 250, playoutTargetMs = 250, timelineStartMs = 40;
   let naturalWindow = [], naturalMs = null, syncReady = false, syncAlignedSince = null, syncWaitStartedAt = 0, ramp = null, plannedDelay = null, lastSyncReport = 0, lastPing = 0;
@@ -35,8 +35,23 @@
   let displayError = null;
   let serverCompensation = false, senderDelayMs = 0, plannedSenderDelayMs = 0, hostCompensationReady = false, measuredAt = 0;
   let wsReady = false, remoteControl = { enabled: false, volume: { available: false, level: 0.5, muted: false, deviceName: null } };
-  let hostNowPlaying = { Playing: false, HasSession: false };
+  const emptyHostNowPlaying = () => ({
+    Playing: false,
+    HasSession: false,
+    CanPlay: false,
+    CanPause: false,
+    CanPrevious: false,
+    CanNext: false,
+    CanSeek: false,
+    PositionAvailable: false,
+    PositionSeconds: 0,
+    DurationSeconds: 0,
+    PositionUpdatedAtUnixMs: 0,
+    receivedAtMs: 0
+  });
+  let hostNowPlaying = emptyHostNowPlaying();
   let volumeDragging = false, lastVolumeInputAt = 0, pendingVolumeLevel = null, volumeTimer = null, feedbackTimer = null, feedbackActive = false;
+  let seekDragging = false, seekGraceUntil = 0, lastSeekSentUnixMs = 0;
   let backgroundMode = Boolean(window.DormCastAndroid) || /Android|iPhone|iPad|iPod/.test(navigator.userAgent) || (/Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1);
   try { const saved = localStorage.getItem('DormCast.backgroundMode'); if (saved !== null) backgroundMode = saved === 'true'; } catch {}
   el('backgroundMode').checked = backgroundMode;
@@ -206,14 +221,92 @@
     media.state(isPlaying() && live ? 'playing' : connected ? 'paused' : 'none');
   }
   function send(value) { if (ws?.readyState === WebSocket.OPEN) ws.send(JSON.stringify(value)); }
+  function pickField(raw, pascal, camel) {
+    if (!raw) return undefined;
+    return raw[pascal] !== undefined ? raw[pascal] : raw[camel];
+  }
+  function formatTime(seconds) {
+    if (!Number.isFinite(seconds) || seconds < 0) return '--:--';
+    const total = Math.floor(seconds);
+    const h = Math.floor(total / 3600);
+    const m = Math.floor((total % 3600) / 60);
+    const s = total % 60;
+    const mm = String(m).padStart(2, '0');
+    const ss = String(s).padStart(2, '0');
+    return h > 0 ? `${h}:${mm}:${ss}` : `${mm}:${ss}`;
+  }
+  function isRemoteActive() {
+    return wsReady && !ended && remoteControl.enabled;
+  }
+  function canRemoteSeek() {
+    return isRemoteActive() && hostNowPlaying.PositionAvailable && hostNowPlaying.CanSeek && hostNowPlaying.DurationSeconds > 0;
+  }
+  function getInterpolatedPositionSeconds() {
+    if (!hostNowPlaying.PositionAvailable || hostNowPlaying.DurationSeconds <= 0) return null;
+    let pos = hostNowPlaying.PositionSeconds;
+    if (hostNowPlaying.Playing) {
+      const elapsedSec = hostNowPlaying.PositionUpdatedAtUnixMs > 0
+        ? Math.max(0, (Date.now() - hostNowPlaying.PositionUpdatedAtUnixMs) / 1000)
+        : Math.max(0, (performance.now() - hostNowPlaying.receivedAtMs) / 1000);
+      pos += elapsedSec;
+    }
+    return Math.max(0, Math.min(hostNowPlaying.DurationSeconds, pos));
+  }
+  function renderHostProgress() {
+    const wrap = el('hostProgressWrap');
+    const slider = el('hostSeek');
+    const elapsedEl = el('hostElapsed');
+    const durationEl = el('hostDuration');
+    if (!wrap || !slider || !elapsedEl || !durationEl) return;
+
+    const seekEnabled = canRemoteSeek();
+    wrap.classList.toggle('is-disabled', !seekEnabled);
+    slider.disabled = !seekEnabled;
+    media.setSeekable?.(seekEnabled);
+
+    const hasTimeline = wsReady && !ended && hostNowPlaying.PositionAvailable && hostNowPlaying.DurationSeconds > 0;
+    if (!hasTimeline) {
+      if (!seekDragging) {
+        slider.value = '0';
+        elapsedEl.textContent = '--:--';
+      }
+      durationEl.textContent = '--:--';
+      slider.setAttribute('aria-valuetext', '不可用');
+      return;
+    }
+
+    const duration = hostNowPlaying.DurationSeconds;
+    durationEl.textContent = formatTime(duration);
+    if (!seekDragging) {
+      const pos = getInterpolatedPositionSeconds() ?? 0;
+      const permille = Math.max(0, Math.min(1000, Math.round((pos / duration) * 1000)));
+      slider.value = String(permille);
+      const elapsedText = formatTime(pos);
+      elapsedEl.textContent = elapsedText;
+      slider.setAttribute('aria-valuetext', `${elapsedText} / ${formatTime(duration)}`);
+    }
+  }
+  function commitHostSeek(targetSec) {
+    if (!canRemoteSeek() || !Number.isFinite(targetSec)) return;
+    const clamped = Math.max(0, Math.min(hostNowPlaying.DurationSeconds, targetSec));
+    const nowUnix = Date.now();
+    lastSeekSentUnixMs = nowUnix;
+    seekGraceUntil = performance.now() + 900;
+    hostNowPlaying.PositionSeconds = clamped;
+    hostNowPlaying.PositionUpdatedAtUnixMs = nowUnix;
+    hostNowPlaying.receivedAtMs = performance.now();
+    renderHostProgress();
+    sendHostControl({ action: 'seek', position: Number(clamped.toFixed(2)) });
+  }
   function normalizeControl(raw) {
     if (!raw) return null;
     const v = raw.Volume ?? raw.volume ?? {};
+    const rawLevel = Number(v.Level ?? v.level);
     return {
       enabled: (raw.Enabled ?? raw.enabled) === true,
       volume: {
         available: (v.Available ?? v.available) === true,
-        level: Math.max(0, Math.min(1, Number(v.Level ?? v.level ?? 0) || 0)),
+        level: Number.isFinite(rawLevel) ? Math.max(0, Math.min(1, rawLevel)) : 0.5,
         muted: (v.Muted ?? v.muted) === true,
         deviceName: v.DeviceName ?? v.deviceName ?? null
       }
@@ -222,8 +315,8 @@
   function defaultRemoteFeedback() {
     if (!wsReady || ended) return '连接后可控制播放与音量';
     if (!remoteControl.enabled) return '主机未开启远程控制';
-    if (remoteControl.volume.available && remoteControl.volume.deviceName) return `主机扬声器：${remoteControl.volume.deviceName}`;
-    return '可控制播放与切歌';
+    if (remoteControl.volume.deviceName) return `主机扬声器：${remoteControl.volume.deviceName}`;
+    return '可控制播放、进度与音量';
   }
   function showRemoteFeedback(text, isError = false) {
     if (!text) return;
@@ -239,31 +332,36 @@
     }, 2600);
   }
   function renderRemoteControl() {
-    const active = wsReady && !ended && remoteControl.enabled;
-    const volActive = active && remoteControl.volume.available;
+    const active = isRemoteActive();
+    const hasSession = Boolean(hostNowPlaying.HasSession);
+    const playing = Boolean(hostNowPlaying.Playing);
+    const canPrev = active && (!hasSession || hostNowPlaying.CanPrevious);
+    const canNext = active && (!hasSession || hostNowPlaying.CanNext);
+    const canPlayPause = active && (!hasSession || hostNowPlaying.CanPlay || hostNowPlaying.CanPause);
+    const volActive = active;
+
     el('remoteControl').classList.toggle('is-disabled', !active);
-    el('hostPrev').disabled = !active;
-    el('hostPlayPause').disabled = !active;
-    el('hostNext').disabled = !active;
+    el('hostPrev').disabled = !canPrev;
+    el('hostPlayPause').disabled = !canPlayPause;
+    el('hostNext').disabled = !canNext;
     el('hostMute').disabled = !volActive;
     el('hostVolDown').disabled = !volActive;
     el('hostVolUp').disabled = !volActive;
     el('hostVolume').disabled = !volActive;
 
-    const playing = Boolean(hostNowPlaying.Playing);
-    const hasSession = Boolean(hostNowPlaying.HasSession);
     const badge = el('hostPlaybackBadge');
     badge.classList.toggle('playing', active && playing);
     badge.textContent = !wsReady || ended ? '未连接' : !remoteControl.enabled ? '主机已关闭' : playing ? '主机播放中' : hasSession ? '主机已暂停' : '已连接';
 
-    el('hostPlayIcon').hidden = playing;
-    el('hostPauseIcon').hidden = !playing;
-    el('hostPlayLabel').textContent = playing ? '暂停' : hasSession ? '播放' : '播放/暂停';
-    el('hostPlayPause').classList.toggle('is-playing', active && playing);
-    el('hostPlayPause').setAttribute('aria-pressed', String(playing));
-    el('hostPlayPause').setAttribute('aria-label', playing ? '暂停主机播放' : hasSession ? '继续主机播放' : '切换主机播放或暂停');
+    const showPauseIcon = hasSession && playing;
+    el('hostPlayIcon').hidden = showPauseIcon;
+    el('hostPauseIcon').hidden = !showPauseIcon;
+    el('hostPlayLabel').textContent = !hasSession ? '播放 / 暂停' : playing ? '暂停主机' : '播放主机';
+    el('hostPlayPause').classList.toggle('is-playing', active && showPauseIcon);
+    el('hostPlayPause').setAttribute('aria-pressed', String(showPauseIcon));
+    el('hostPlayPause').setAttribute('aria-label', !hasSession ? '切换主机播放或暂停' : playing ? '暂停主机播放' : '播放主机');
 
-    if (remoteControl.volume.available) {
+    if (volActive) {
       if (!volumeDragging && performance.now() - lastVolumeInputAt > 600) {
         const pct = Math.round(remoteControl.volume.level * 100);
         el('hostVolume').value = String(pct);
@@ -278,16 +376,55 @@
       el('hostVolIcon').hidden = false;
       el('hostMuteIcon').hidden = true;
     }
+    renderHostProgress();
     if (!feedbackActive) {
       el('remoteFeedback').classList.remove('error');
       el('remoteFeedback').textContent = defaultRemoteFeedback();
     }
   }
-  function applyHostState(nextPlaying, nextControl) {
+  function applyHostState(nextPlaying, nextControl, fromSeekResult = false) {
     if (nextPlaying) {
+      const rawCanPlay = pickField(nextPlaying, 'CanPlay', 'canPlay');
+      const rawCanPause = pickField(nextPlaying, 'CanPause', 'canPause');
+      const rawCanPrev = pickField(nextPlaying, 'CanPrevious', 'canPrevious');
+      const rawCanNext = pickField(nextPlaying, 'CanNext', 'canNext');
+      const rawDuration = Number(pickField(nextPlaying, 'DurationSeconds', 'durationSeconds'));
+      const duration = Number.isFinite(rawDuration) && rawDuration > 0 ? rawDuration : 0;
+      const rawPosition = Number(pickField(nextPlaying, 'PositionSeconds', 'positionSeconds'));
+      let position = Number.isFinite(rawPosition) && rawPosition >= 0 ? rawPosition : 0;
+      if (duration > 0) position = Math.min(duration, position);
+      const positionAvailable = Boolean(pickField(nextPlaying, 'PositionAvailable', 'positionAvailable')) && duration > 0;
+      const rawUpdatedAt = Number(pickField(nextPlaying, 'PositionUpdatedAtUnixMs', 'positionUpdatedAtUnixMs'));
+      let updatedAt = Number.isFinite(rawUpdatedAt) && rawUpdatedAt > 0 ? rawUpdatedAt : 0;
+      let receivedAtMs = performance.now();
+
+      if (fromSeekResult) {
+        seekGraceUntil = 0;
+      } else if (
+        performance.now() < seekGraceUntil &&
+        positionAvailable &&
+        Math.abs(duration - hostNowPlaying.DurationSeconds) < 0.5 &&
+        updatedAt > 0 &&
+        updatedAt < lastSeekSentUnixMs - 200
+      ) {
+        position = hostNowPlaying.PositionSeconds;
+        updatedAt = hostNowPlaying.PositionUpdatedAtUnixMs;
+        receivedAtMs = hostNowPlaying.receivedAtMs;
+      }
+
       hostNowPlaying = {
-        Playing: Boolean(nextPlaying.Playing ?? nextPlaying.playing),
-        HasSession: Boolean(nextPlaying.HasSession ?? nextPlaying.hasSession)
+        Playing: Boolean(pickField(nextPlaying, 'Playing', 'playing')),
+        HasSession: Boolean(pickField(nextPlaying, 'HasSession', 'hasSession')),
+        CanPlay: rawCanPlay === undefined ? true : Boolean(rawCanPlay),
+        CanPause: rawCanPause === undefined ? true : Boolean(rawCanPause),
+        CanPrevious: rawCanPrev === undefined ? true : Boolean(rawCanPrev),
+        CanNext: rawCanNext === undefined ? true : Boolean(rawCanNext),
+        CanSeek: Boolean(pickField(nextPlaying, 'CanSeek', 'canSeek')),
+        PositionAvailable: positionAvailable,
+        PositionSeconds: position,
+        DurationSeconds: duration,
+        PositionUpdatedAtUnixMs: updatedAt,
+        receivedAtMs
       };
     }
     const normalized = normalizeControl(nextControl);
@@ -399,10 +536,11 @@
     el('bufferSupport').textContent = hinted ? `抖动缓冲目标 ${targetMs}ms · ${owner}` : `默认抖动缓冲 · ${owner}`;
   }
   async function cleanup() {
-    clearInterval(statsTimer); clearInterval(pingTimer); clearInterval(syncTimer);
+    clearInterval(statsTimer); clearInterval(pingTimer); clearInterval(syncTimer); clearInterval(progressTimer);
     clearTimeout(volumeTimer); clearTimeout(feedbackTimer); volumeTimer = feedbackTimer = null;
-    wsReady = false; volumeDragging = false; pendingVolumeLevel = null; feedbackActive = false;
-    hostNowPlaying = { Playing: false, HasSession: false };
+    wsReady = false; volumeDragging = false; seekDragging = false; seekGraceUntil = 0; lastSeekSentUnixMs = 0;
+    pendingVolumeLevel = null; feedbackActive = false;
+    hostNowPlaying = emptyHostNowPlaying();
     remoteControl = { enabled: false, volume: { available: false, level: 0.5, muted: false, deviceName: null } };
     renderRemoteControl();
     const oldWs = ws, oldPc = pc, oldContext = audioContext, oldFallback = fallback, oldSink = silentSink, oldOutput = mediaOutput;
@@ -511,7 +649,7 @@
         await peer.setLocalDescription(offer);
         send({ type: 'offer', sdp: offer.sdp });
         send({ type: 'visibility', hidden: document.hidden });
-        statsTimer = setInterval(stats, 2000); syncTimer = setInterval(syncTick, 200);
+        statsTimer = setInterval(stats, 2000); syncTimer = setInterval(syncTick, 200); progressTimer = setInterval(renderHostProgress, 250);
         pingTimer = setInterval(() => {
           if (sourceClock.samples.length < 6 || performance.now() - lastPing >= 2000) { lastPing = performance.now(); send({ type: 'ping', clientMs: lastPing }); }
         }, 250);
@@ -548,7 +686,7 @@
         break;
       case 'control-result':
         if (message.nowPlaying) void media.update(message.nowPlaying, token);
-        applyHostState(message.nowPlaying, message.hostControl);
+        applyHostState(message.nowPlaying, message.hostControl, message.action === 'seek');
         if (message.message) showRemoteFeedback(message.message, !message.ok);
         break;
       case 'ended':
@@ -592,14 +730,46 @@
     el('listen').textContent = '继续收听 ↗'; status('已暂停', '点击继续后重新对齐播放', connected);
   }
   window.DormCastPlayer = { play: () => void play(), pause: pauseListening, toggle: () => { if (isPlaying()) pauseListening(); else void play(); } };
-  media.init(() => void play(), pauseListening);
+  media.init(() => void play(), pauseListening, targetSec => commitHostSeek(targetSec));
   el('listen').addEventListener('click', async () => { if (isPlaying()) pauseListening(); else await play(); });
-  el('hostPrev').addEventListener('click', () => sendHostControl({ action: 'previous' }));
+  el('hostPrev').addEventListener('click', () => {
+    if (!isRemoteActive() || (hostNowPlaying.HasSession && !hostNowPlaying.CanPrevious)) return;
+    sendHostControl({ action: 'previous' });
+  });
   el('hostPlayPause').addEventListener('click', () => {
-    const action = hostNowPlaying.Playing ? 'pause' : hostNowPlaying.HasSession ? 'play' : 'toggle';
+    if (!isRemoteActive()) return;
+    if (hostNowPlaying.HasSession && !hostNowPlaying.CanPlay && !hostNowPlaying.CanPause) return;
+    const action = hostNowPlaying.HasSession ? (hostNowPlaying.Playing ? 'pause' : 'play') : 'toggle';
     sendHostControl({ action });
   });
-  el('hostNext').addEventListener('click', () => sendHostControl({ action: 'next' }));
+  el('hostNext').addEventListener('click', () => {
+    if (!isRemoteActive() || (hostNowPlaying.HasSession && !hostNowPlaying.CanNext)) return;
+    sendHostControl({ action: 'next' });
+  });
+  el('hostSeek')?.addEventListener('pointerdown', () => { if (canRemoteSeek()) seekDragging = true; });
+  el('hostSeek')?.addEventListener('pointercancel', () => { seekDragging = false; renderHostProgress(); });
+  el('hostSeek')?.addEventListener('input', e => {
+    if (!canRemoteSeek()) return;
+    seekDragging = true;
+    const permille = Math.max(0, Math.min(1000, Number(e.target.value) || 0));
+    const targetSec = (permille / 1000) * hostNowPlaying.DurationSeconds;
+    el('hostElapsed').textContent = formatTime(targetSec);
+    el('hostSeek').setAttribute('aria-valuetext', `${formatTime(targetSec)} / ${formatTime(hostNowPlaying.DurationSeconds)}`);
+  });
+  el('hostSeek')?.addEventListener('change', e => {
+    seekDragging = false;
+    if (!canRemoteSeek()) { renderHostProgress(); return; }
+    const permille = Math.max(0, Math.min(1000, Number(e.target.value) || 0));
+    const targetSec = (permille / 1000) * hostNowPlaying.DurationSeconds;
+    commitHostSeek(targetSec);
+  });
+  el('hostSeek')?.addEventListener('pointerup', () => {
+    if (seekDragging) {
+      setTimeout(() => {
+        if (seekDragging) { seekDragging = false; renderHostProgress(); }
+      }, 0);
+    }
+  });
   el('hostMute').addEventListener('click', () => {
     const nextMuted = !remoteControl.volume.muted;
     lastVolumeInputAt = performance.now();

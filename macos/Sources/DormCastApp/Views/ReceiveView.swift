@@ -163,7 +163,6 @@ public struct ReceiveView: View {
     private func activeReceiverSection(useSingleColumn: Bool, rightColumnWidth: CGFloat) -> some View {
         let snap = vm.receiverSnapshot
         let remoteActive = vm.isReceiving && snap.connected && snap.hostControl.enabled
-        let remoteVolumeActive = remoteActive && snap.hostControl.volume.available
         let coverSize: CGFloat = useSingleColumn ? 104 : 124
 
         return DormCastGlassContainer(spacing: 16) {
@@ -171,7 +170,7 @@ public struct ReceiveView: View {
                 if useSingleColumn {
                     VStack(spacing: 16) {
                         receiverPlayerCard(snap: snap, coverSize: coverSize)
-                        receiverDiagnosticsAndControlColumn(snap: snap, remoteActive: remoteActive, remoteVolumeActive: remoteVolumeActive)
+                        receiverDiagnosticsAndControlColumn(snap: snap, remoteActive: remoteActive)
                     }
                     .frame(maxWidth: .infinity)
                 } else {
@@ -179,7 +178,7 @@ public struct ReceiveView: View {
                         receiverPlayerCard(snap: snap, coverSize: coverSize)
                             .frame(maxWidth: .infinity)
 
-                        receiverDiagnosticsAndControlColumn(snap: snap, remoteActive: remoteActive, remoteVolumeActive: remoteVolumeActive)
+                        receiverDiagnosticsAndControlColumn(snap: snap, remoteActive: remoteActive)
                             .frame(width: rightColumnWidth)
                     }
                 }
@@ -315,8 +314,17 @@ public struct ReceiveView: View {
                 .dormCastGlassCard(cornerRadius: 22)
     }
 
-    private func receiverDiagnosticsAndControlColumn(snap: ReceiverSnapshot, remoteActive: Bool, remoteVolumeActive: Bool) -> some View {
-        VStack(spacing: 16) {
+    private func receiverDiagnosticsAndControlColumn(snap: ReceiverSnapshot, remoteActive: Bool) -> some View {
+        let np = snap.nowPlaying
+        let hasPosition = vm.isReceiving && snap.connected && np.positionAvailable && np.durationSeconds > 0
+        let canSeek = remoteActive && np.positionAvailable && np.canSeek && np.durationSeconds > 0
+        let canPrevious = remoteActive && (!np.hasSession || np.canPrevious)
+        let canNext = remoteActive && (!np.hasSession || np.canNext)
+        let canPlayPause = remoteActive && (!np.hasSession || np.canPlay || np.canPause)
+        let sliderMax = hasPosition ? max(1.0, np.durationSeconds) : 1.0
+        let sliderValue = hasPosition ? min(max(0, vm.rxPositionSeconds), sliderMax) : 0
+
+        return VStack(spacing: 16) {
             VStack(alignment: .leading, spacing: 12) {
                 Label("同步诊断", systemImage: "waveform.path.ecg")
                     .font(.system(size: 15, weight: .semibold))
@@ -340,6 +348,32 @@ public struct ReceiveView: View {
                 Label("主机控制", systemImage: "music.note.house")
                     .font(.system(size: 15, weight: .semibold))
 
+                VStack(spacing: 4) {
+                    Slider(
+                        value: Binding(
+                            get: { sliderValue },
+                            set: { vm.updateReceiverSeekPreview($0, dragging: true) }
+                        ),
+                        in: 0...sliderMax,
+                        onEditingChanged: { editing in
+                            if !editing {
+                                vm.updateReceiverSeekPreview(vm.rxPositionSeconds, dragging: false)
+                            }
+                        }
+                    )
+                    .tint(accent)
+                    .disabled(!canSeek)
+
+                    HStack {
+                        Text(hasPosition ? AppViewModel.formatTrackTime(sliderValue) : "--:--")
+                        Spacer()
+                        Text(hasPosition ? AppViewModel.formatTrackTime(np.durationSeconds) : "--:--")
+                    }
+                    .font(.system(size: 11, design: .monospaced))
+                    .foregroundStyle(.secondary)
+                }
+                .opacity(canSeek ? 1.0 : 0.45)
+
                 HStack(spacing: 8) {
                     Button {
                         Task { await vm.sendReceiverRemoteControl(.previous) }
@@ -349,26 +383,26 @@ public struct ReceiveView: View {
                             .minimumScaleFactor(0.8)
                             .frame(maxWidth: .infinity)
                     }
-                    .disabled(!remoteActive)
+                    .disabled(!canPrevious)
                     .dormCastGlassButton()
 
                     Button {
                         Task {
-                            let action: HostControlAction = snap.nowPlaying.hasSession
-                                ? (snap.nowPlaying.playing ? .pause : .play)
+                            let action: HostControlAction = np.hasSession
+                                ? (np.playing ? .pause : .play)
                                 : .toggle
                             await vm.sendReceiverRemoteControl(action)
                         }
                     } label: {
                         Label(
-                            snap.nowPlaying.hasSession ? (snap.nowPlaying.playing ? "暂停" : "播放") : "播放/暂停",
-                            systemImage: snap.nowPlaying.hasSession ? (snap.nowPlaying.playing ? "pause.fill" : "play.fill") : "playpause.fill"
+                            np.hasSession ? (np.playing ? "暂停主机" : "播放主机") : "播放 / 暂停",
+                            systemImage: np.hasSession ? (np.playing ? "pause.fill" : "play.fill") : "playpause.fill"
                         )
                         .lineLimit(1)
-                        .minimumScaleFactor(0.8)
+                        .minimumScaleFactor(0.75)
                         .frame(maxWidth: .infinity)
                     }
-                    .disabled(!remoteActive)
+                    .disabled(!canPlayPause)
                     .dormCastGlassButton(tint: accent)
 
                     Button {
@@ -379,7 +413,7 @@ public struct ReceiveView: View {
                             .minimumScaleFactor(0.8)
                             .frame(maxWidth: .infinity)
                     }
-                    .disabled(!remoteActive)
+                    .disabled(!canNext)
                     .dormCastGlassButton()
                 }
 
@@ -389,7 +423,7 @@ public struct ReceiveView: View {
                     } label: {
                         Image(systemName: snap.hostControl.volume.muted ? "speaker.slash.fill" : "speaker.wave.2.fill")
                     }
-                    .disabled(!remoteVolumeActive)
+                    .disabled(!remoteActive)
                     .dormCastGlassButton()
 
                     Slider(
@@ -406,9 +440,9 @@ public struct ReceiveView: View {
                         }
                     )
                     .tint(accent)
-                    .disabled(!remoteVolumeActive)
+                    .disabled(!remoteActive)
 
-                    Text(remoteVolumeActive ? (snap.hostControl.volume.muted ? "静音" : "\(Int(vm.rxRemoteVolumePercent.rounded()))%") : "—")
+                    Text(remoteActive ? (snap.hostControl.volume.muted ? "静音" : "\(Int(vm.rxRemoteVolumePercent.rounded()))%") : "—")
                         .font(.system(size: 12, design: .monospaced))
                         .frame(width: 44, alignment: .trailing)
                 }
