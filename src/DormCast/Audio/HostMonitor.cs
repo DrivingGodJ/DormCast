@@ -7,7 +7,7 @@ using NAudio.Wave;
 
 namespace DormCast.Audio;
 
-public sealed class HostMonitor(AudioEngine engine, string outputId, SyncCoordinator sync, int hardwareCorrectionMs) : IDisposable
+public sealed class HostMonitor(AudioEngine engine, string outputId, SyncCoordinator sync, int hardwareCorrectionMs, Func<bool>? hasRemoteListeners = null) : IDisposable
 {
     readonly TimelinePcmBuffer _history = new();
     readonly CancellationTokenSource _stop = new();
@@ -20,7 +20,11 @@ public sealed class HostMonitor(AudioEngine engine, string outputId, SyncCoordin
     double _outputMs, _alignmentErrorMs;
     long _decodedSamples;
     public string Status => _status;
-    public object Snapshot() => new { status = _status, estimatedOutputMs = _outputMs, hardwareCorrectionMs, alignmentErrorMs = _alignmentErrorMs, decodedSamples = Interlocked.Read(ref _decodedSamples) };
+    public static double EffectivePlayoutTargetMs(double syncTargetMs, bool hasRemoteListeners, double streamLatencyMs, int bufferSizeFrames, int hardwareCorrectionMs) =>
+        hasRemoteListeners
+            ? syncTargetMs
+            : streamLatencyMs + bufferSizeFrames / 48.0 + hardwareCorrectionMs + 8.0;
+    public object Snapshot() => new { status = _status, estimatedOutputMs = _outputMs, hardwareCorrectionMs, alignmentErrorMs = _alignmentErrorMs, decodedSamples = Interlocked.Read(ref _decodedSamples), bypassDelay = hasRemoteListeners != null && !hasRemoteListeners() };
     public void Start()
     {
         engine.FrameReady += Receive;
@@ -54,18 +58,27 @@ public sealed class HostMonitor(AudioEngine engine, string outputId, SyncCoordin
                 var render = client.AudioRenderClient; var buffer = new float[client.BufferSize * 2];
                 _outputMs = latency + client.BufferSize / 96.0 + hardwareCorrectionMs;
                 sync.SetHostLatency(_outputMs);
+                var deviceName = device.FriendlyName;
                 var cursor = double.NaN;
+                bool? wasSyncActive = null;
                 try
                 {
-                    client.Start(); _status = $"主机同步播放 · {device.FriendlyName}";
+                    client.Start();
                     while (!_stop.IsCancellationRequested)
                     {
                         ready.WaitOne(10);
                         var padding = client.CurrentPadding; var frames = client.BufferSize - padding;
                         if (frames <= 0) continue;
-                        var common = sync.GetState(engine.NowMs).PlayoutTargetMs;
+                        var syncActive = hasRemoteListeners == null || hasRemoteListeners();
+                        var modeChanged = wasSyncActive != null && wasSyncActive.Value != syncActive;
+                        if (wasSyncActive != syncActive)
+                        {
+                            wasSyncActive = syncActive;
+                            _status = syncActive ? $"主机同步播放 · {deviceName}" : $"主机低延迟直出 · {deviceName}";
+                        }
+                        var common = EffectivePlayoutTargetMs(sync.GetState(engine.NowMs).PlayoutTargetMs, syncActive, latency, client.BufferSize, hardwareCorrectionMs);
                         var desired = (engine.NowMs + padding / 48.0 + latency + hardwareCorrectionMs - AudioEngine.TimelineStartMs - common) * 48;
-                        var discontinuity = double.IsNaN(cursor) || Math.Abs(desired - cursor) > 48000 / 4;
+                        var discontinuity = double.IsNaN(cursor) || modeChanged || Math.Abs(desired - cursor) > 48000 / 4;
                         if (discontinuity) cursor = desired;
                         _alignmentErrorMs = (cursor - desired) / 48;
                         // Smooth rate correction converges device alignment cleanly without jitter or abrupt buffer jumps.

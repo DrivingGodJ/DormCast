@@ -68,6 +68,9 @@ static class FeatureChecks
         Check(AudioDevices.ResolvePhysicalOutput("p2", sampleDevices, "p1")?.Id == "p2" && AudioDevices.ResolvePhysicalOutput("v2", sampleDevices, "p1")?.Id == "p1", "physical output resolver ignores virtual devices and honors saved physical output");
         Check(BroadcastVolumeLink.NetworkGain(0.14f, false) == 0.14f && BroadcastVolumeLink.NetworkGain(0.5f, false) == 0.5f && BroadcastVolumeLink.NetworkGain(1, false) == 1, "network amplitude follows Windows percentage without importing the physical speaker's dB taper");
         Check(BroadcastVolumeLink.NetworkGain(0.7f, true) == 0 && BroadcastVolumeLink.NetworkGain(0, false) == 0 && BroadcastVolumeLink.NetworkGain(float.NaN, false) == 0 && BroadcastVolumeLink.NetworkGain(2, false) == 1, "network mute and gain bounds prevent unintended amplification");
+        var bypassTarget = HostMonitor.EffectivePlayoutTargetMs(250, false, 0, 1056, 0);
+        var syncedTarget = HostMonitor.EffectivePlayoutTargetMs(250, true, 0, 1056, 0);
+        Check(bypassTarget < 50 && Math.Abs(syncedTarget - 250) < 0.001, $"HostMonitor cancels 250ms hold with zero remote listeners ({bypassTarget:F1}ms) and keeps sync target ({syncedTarget:F1}ms) when listeners are connected");
         Directory.CreateDirectory("test-results/v0.5"); File.WriteAllText("test-results/v0.5/stable-delay.json", JsonSerializer.Serialize(trace));
         await UpdateChecks();
         await MdnsAvailabilityChecks();

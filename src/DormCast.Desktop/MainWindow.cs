@@ -523,7 +523,7 @@ public sealed partial class MainWindow : Window
                 else
                 {
                     SetText(_listeners, $"{snapshot.count} 台");
-                    SetText(_sync, $"{snapshot.sync?.TargetMs:0} ms");
+                    SetText(_sync, snapshot.count == 0 ? "无延迟（0 设备）" : $"{snapshot.sync?.TargetMs:0} ms");
                     SetText(_network, snapshot.address);
                     SyncJoinModeAvailability();
                     PresentClients(snapshot.rows);

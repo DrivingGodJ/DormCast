@@ -59,7 +59,7 @@ public sealed class BroadcastHost : IAsyncDisposable
                 audio.Start(); await server.StartAsync().ConfigureAwait(false);
                 if (options.HostPlayback)
                 {
-                    monitor = new HostMonitor(audio, options.OutputDeviceId!, server.Synchronization, options.HostHardwareCorrectionMs); monitor.Start();
+                    monitor = new HostMonitor(audio, options.OutputDeviceId!, server.Synchronization, options.HostHardwareCorrectionMs, () => server.ConnectedCount > 0); monitor.Start();
                 }
                 if (capture?.IsVirtual == true)
                 {
