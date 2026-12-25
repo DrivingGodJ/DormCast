@@ -131,6 +131,7 @@ public protocol HostMonitorProtocol: AnyObject, Sendable {
     func receive(_ frame: EncodedFrame)
     func setSoftwareGain(_ gain: Float)
     func setHardwareCorrectionMs(_ ms: Int)
+    func setHasRemoteListenersProvider(_ provider: (@Sendable () -> Bool)?)
     func start()
     func stop()
 }
@@ -138,6 +139,7 @@ public protocol HostMonitorProtocol: AnyObject, Sendable {
 public extension HostMonitorProtocol {
     func setSoftwareGain(_ gain: Float) {}
     func setHardwareCorrectionMs(_ ms: Int) {}
+    func setHasRemoteListenersProvider(_ provider: (@Sendable () -> Bool)?) {}
 }
 
 public protocol TimelineReceiverProtocol: AnyObject, Sendable {

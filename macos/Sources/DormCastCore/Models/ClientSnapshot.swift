@@ -366,19 +366,22 @@ public struct HostMonitorSnapshot: Codable, Equatable, Sendable {
     public var hardwareCorrectionMs: Int
     public var alignmentErrorMs: Double
     public var decodedSamples: Int64
+    public var bypassDelay: Bool
 
     public init(
         status: String,
         estimatedOutputMs: Double,
         hardwareCorrectionMs: Int,
         alignmentErrorMs: Double,
-        decodedSamples: Int64
+        decodedSamples: Int64,
+        bypassDelay: Bool = false
     ) {
         self.status = status
         self.estimatedOutputMs = estimatedOutputMs
         self.hardwareCorrectionMs = hardwareCorrectionMs
         self.alignmentErrorMs = alignmentErrorMs
         self.decodedSamples = decodedSamples
+        self.bypassDelay = bypassDelay
     }
 }
 

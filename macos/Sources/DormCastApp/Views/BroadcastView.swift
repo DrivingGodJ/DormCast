@@ -140,7 +140,7 @@ public struct BroadcastView: View {
                 metricPill(title: "收听设备", value: "\(vm.connectedCount) 台", icon: "headphones")
                 metricPill(
                     title: "延迟目标",
-                    value: vm.isBroadcasting ? "\(Int(vm.syncState.targetMs.rounded())) ms" : "—",
+                    value: vm.isBroadcasting ? (vm.connectedCount == 0 ? "无延迟（0 设备）" : "\(Int(vm.syncState.targetMs.rounded())) ms") : "—",
                     icon: "metronome"
                 )
                 metricPill(

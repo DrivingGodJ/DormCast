@@ -21,6 +21,7 @@ public final class HostMonitor: HostMonitorProtocol, @unchecked Sendable {
     private let history = TimelinePcmBuffer()
     private let metricsLock = OSAllocatedUnfairLock(initialState: MetricsState())
     private let correctionLock: OSAllocatedUnfairLock<Int>
+    private let listenersProviderLock: OSAllocatedUnfairLock<(@Sendable () -> Bool)?>
     private let gainLock = OSAllocatedUnfairLock(initialState: Float(1.0))
     private let decodeLock = NSLock()
     private let lifecycleQueue = DispatchQueue(label: "com.dormcast.host-monitor", qos: .userInitiated)
@@ -33,9 +34,11 @@ public final class HostMonitor: HostMonitorProtocol, @unchecked Sendable {
     private var stopped = false
     private var audioUnit: AudioComponentInstance?
     private var activeDeviceObjectID: AudioObjectID = kAudioObjectUnknown
+    private var activeDeviceName: String = ""
     private var usingCombinedAggregateOutput = false
     private var cachedBaseOutputMs: Double = 0
     private var cursorFrames: Double = .nan
+    private var wasSyncActive: Bool? = nil
     private var watchdogTimer: DispatchSourceTimer?
     private var standaloneOutputASBD = AudioStreamBasicDescription(
         mSampleRate: 48_000,
@@ -53,13 +56,15 @@ public final class HostMonitor: HostMonitorProtocol, @unchecked Sendable {
         engine: AudioEngineProtocol,
         outputDeviceId: String?,
         sync: SyncCoordinatorProtocol,
-        hardwareCorrectionMs: Int = 0
+        hardwareCorrectionMs: Int = 0,
+        hasRemoteListeners: (@Sendable () -> Bool)? = nil
     ) {
         self.engine = engine
         self.outputDeviceId = outputDeviceId
         self.sync = sync
         let clamped = min(1000, max(-500, hardwareCorrectionMs))
         self.correctionLock = OSAllocatedUnfairLock(initialState: clamped)
+        self.listenersProviderLock = OSAllocatedUnfairLock(initialState: hasRemoteListeners)
         self.decoder = try? OpusDecoder(sampleRate: 48_000, channels: 2)
     }
 
@@ -67,19 +72,39 @@ public final class HostMonitor: HostMonitorProtocol, @unchecked Sendable {
         stop()
     }
 
+    public static func effectivePlayoutTargetMs(
+        syncTargetMs: Double,
+        hasRemoteListeners: Bool,
+        baseOutputMs: Double,
+        bufferFrames: Int,
+        hardwareCorrectionMs: Int
+    ) -> Double {
+        if hasRemoteListeners {
+            return syncTargetMs
+        }
+        return baseOutputMs + Double(bufferFrames) / 48.0 + Double(hardwareCorrectionMs) + 8.0
+    }
+
     public var status: String {
         metricsLock.withLock { $0.status }
     }
 
+    public func setHasRemoteListenersProvider(_ provider: (@Sendable () -> Bool)?) {
+        listenersProviderLock.withLock { $0 = provider }
+    }
+
     public func snapshot() -> HostMonitorSnapshot {
         let correctionMs = correctionLock.withLock { $0 }
+        let provider = listenersProviderLock.withLock { $0 }
+        let bypass = provider.map { !$0() } ?? false
         return metricsLock.withLock { state in
             HostMonitorSnapshot(
                 status: state.status,
                 estimatedOutputMs: state.estimatedOutputMs,
                 hardwareCorrectionMs: correctionMs,
                 alignmentErrorMs: state.alignmentErrorMs,
-                decodedSamples: state.decodedSamples
+                decodedSamples: state.decodedSamples,
+                bypassDelay: bypass
             )
         }
     }
@@ -155,6 +180,7 @@ public final class HostMonitor: HostMonitorProtocol, @unchecked Sendable {
                 usingCombinedAggregateOutput = false
             }
             teardownOutputUnit()
+            wasSyncActive = nil
             metricsLock.withLock { $0.status = "主机同步播放已停止" }
         }
         decodeLock.lock()
@@ -182,7 +208,9 @@ public final class HostMonitor: HostMonitorProtocol, @unchecked Sendable {
             sync.setHostLatency(max(0, totalOutputMs))
 
             cursorFrames = .nan
+            wasSyncActive = nil
             activeDeviceObjectID = info.deviceID
+            activeDeviceName = info.deviceName
             usingCombinedAggregateOutput = true
 
             metricsLock.withLock {
@@ -301,8 +329,10 @@ public final class HostMonitor: HostMonitorProtocol, @unchecked Sendable {
         sync.setHostLatency(max(0, totalOutputMs))
 
         cursorFrames = .nan
+        wasSyncActive = nil
         audioUnit = unit
         activeDeviceObjectID = deviceID
+        activeDeviceName = selected.name
 
         guard AudioOutputUnitStart(unit) == noErr else {
             teardownOutputUnit()
@@ -412,11 +442,28 @@ public final class HostMonitor: HostMonitorProtocol, @unchecked Sendable {
         }
 
         let nowMs = engine.nowMs
-        let common = sync.state(nowMs: nowMs).playoutTargetMs
         let correctionMs = correctionLock.withLock { $0 }
+        let syncActive = listenersProviderLock.withLock { $0 }?() ?? true
+        let modeChanged = (wasSyncActive != nil && wasSyncActive != syncActive)
+        if wasSyncActive != syncActive {
+            wasSyncActive = syncActive
+            if !activeDeviceName.isEmpty {
+                let name = activeDeviceName
+                metricsLock.withLock {
+                    $0.status = syncActive ? "主机同步播放 · \(name)" : "主机低延迟直出 · \(name)"
+                }
+            }
+        }
+        let common = Self.effectivePlayoutTargetMs(
+            syncTargetMs: sync.state(nowMs: nowMs).playoutTargetMs,
+            hasRemoteListeners: syncActive,
+            baseOutputMs: cachedBaseOutputMs,
+            bufferFrames: frames,
+            hardwareCorrectionMs: correctionMs
+        )
         let desired = (nowMs + cachedBaseOutputMs + Double(correctionMs) - Double(BroadcastOptions.timelineStartMs) - common) * 48.0
 
-        let discontinuity = cursorFrames.isNaN || abs(desired - cursorFrames) > 48_000.0 / 4.0
+        let discontinuity = cursorFrames.isNaN || modeChanged || abs(desired - cursorFrames) > 48_000.0 / 4.0
         if discontinuity {
             cursorFrames = desired
         }

@@ -252,4 +252,98 @@ struct HostMonitorRenderTests {
         monitor.setHardwareCorrectionMs(1500)
         #expect(monitor.snapshot().hardwareCorrectionMs == 1000)
     }
+
+    @Test("HostMonitor bypasses 250ms hold with zero remote listeners and restores sync target when listeners connect")
+    func zeroListenerBypassSwitchesCleanly() throws {
+        let bypassTarget = HostMonitor.effectivePlayoutTargetMs(
+            syncTargetMs: 250,
+            hasRemoteListeners: false,
+            baseOutputMs: 10,
+            bufferFrames: 512,
+            hardwareCorrectionMs: 0
+        )
+        let syncedTarget = HostMonitor.effectivePlayoutTargetMs(
+            syncTargetMs: 250,
+            hasRemoteListeners: true,
+            baseOutputMs: 10,
+            bufferFrames: 512,
+            hardwareCorrectionMs: 0
+        )
+        #expect(bypassTarget < 50.0)
+        #expect(abs(syncedTarget - 250.0) < 0.001)
+
+        final class FlagBox: @unchecked Sendable {
+            var hasListeners = false
+        }
+        let flag = FlagBox()
+        let engine = StubHostMonitorAudioEngine()
+        engine.nowMs = 550
+        let sync = SyncCoordinator()
+        let monitor = HostMonitor(
+            engine: engine,
+            outputDeviceId: nil,
+            sync: sync,
+            hardwareCorrectionMs: 0,
+            hasRemoteListeners: { flag.hasListeners }
+        )
+
+        #expect(monitor.snapshot().bypassDelay == true)
+
+        let encoder = try OpusEncoder(sampleRate: 48_000, channels: 2)
+        let frameSize = 960
+        for idx in 0..<30 {
+            var pcm = [Float](repeating: 0, count: frameSize * 2)
+            for i in 0..<frameSize {
+                let s = idx * frameSize + i
+                pcm[i * 2] = Float(0.35 * sin(2.0 * Double.pi * 440.0 * Double(s) / 48_000.0))
+                pcm[i * 2 + 1] = pcm[i * 2]
+            }
+            let packet = try encoder.encode(pcm: pcm, frameSize: frameSize)
+            monitor.receive(EncodedFrame(payload: packet, rtpTimestamp: UInt32(idx * frameSize), duration: UInt32(frameSize), capturedAtNs: 0, monitorPayload: packet))
+        }
+
+        let format = AudioStreamBasicDescription(
+            mSampleRate: 48_000,
+            mFormatID: kAudioFormatLinearPCM,
+            mFormatFlags: kAudioFormatFlagIsFloat | kAudioFormatFlagIsPacked,
+            mBytesPerPacket: 8,
+            mFramesPerPacket: 1,
+            mBytesPerFrame: 8,
+            mChannelsPerFrame: 2,
+            mBitsPerChannel: 32,
+            mReserved: 0
+        )
+        var interleaved = [Float](repeating: 0, count: 512 * 2)
+        func renderOnce() -> Double {
+            interleaved.withUnsafeMutableBufferPointer { buf in
+                var abl = AudioBufferList(
+                    mNumberBuffers: 1,
+                    mBuffers: AudioBuffer(mNumberChannels: 2, mDataByteSize: UInt32(512 * 8), mData: buf.baseAddress)
+                )
+                monitor.render(into: &abl, format: format)
+            }
+            return interleaved.reduce(0.0) { $0 + Double($1 * $1) }
+        }
+
+        // 0 listeners: bypass delay renders cleanly with near-zero alignment error
+        let energyBypass = renderOnce()
+        #expect(energyBypass > 0.2)
+        #expect(abs(monitor.snapshot().alignmentErrorMs) < 0.5)
+
+        // 1 listener joins: modeChanged snaps cleanly to synced target (no stale cursor error)
+        flag.hasListeners = true
+        #expect(monitor.snapshot().bypassDelay == false)
+        engine.nowMs += 512.0 / 48.0
+        let energySynced = renderOnce()
+        #expect(energySynced > 0.2)
+        #expect(abs(monitor.snapshot().alignmentErrorMs) < 0.5)
+
+        // Back to 0 listeners: switches back to low-latency bypass cleanly
+        flag.hasListeners = false
+        #expect(monitor.snapshot().bypassDelay == true)
+        engine.nowMs += 512.0 / 48.0
+        let energyBypassAgain = renderOnce()
+        #expect(energyBypassAgain > 0.2)
+        #expect(abs(monitor.snapshot().alignmentErrorMs) < 0.5)
+    }
 }

@@ -152,7 +152,7 @@ public struct MainShellView: View {
             }
 
             if vm.isBroadcasting {
-                Text("已连接 \(vm.connectedCount) 台 · \(Int(vm.syncState.targetMs.rounded())) ms")
+                Text(vm.connectedCount == 0 ? "已连接 0 台 · 低延迟直出" : "已连接 \(vm.connectedCount) 台 · \(Int(vm.syncState.targetMs.rounded())) ms")
                     .font(.system(size: 11))
                     .foregroundStyle(.secondary)
             } else if vm.isReceiving {

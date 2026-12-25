@@ -248,6 +248,9 @@ public final class BroadcastHost: @unchecked Sendable {
                         server.synchronization,
                         options.hostHardwareCorrectionMs
                     )
+                    createdMonitor.setHasRemoteListenersProvider { [weak server] in
+                        (server?.connectedCount ?? 0) > 0
+                    }
                     createdMonitor.start()
                     let existingFrameHandler = audio.onFrameReady
                     audio.onFrameReady = { frame in

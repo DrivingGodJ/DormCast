@@ -136,11 +136,11 @@ struct RemoteControlTests {
 
         let playRes = await service.execute(action: "play", level: nil, delta: nil, muted: nil)
         #expect(playRes.ok)
-        #expect(mockNP.actions == ["play"])
+        #expect(mockNP.actions == ["seek", "play"])
 
         let dupPlayRes = await service.execute(action: "play", level: nil, delta: nil, muted: nil)
         #expect(dupPlayRes.ok)
-        #expect(mockNP.actions == ["play"])
+        #expect(mockNP.actions == ["seek", "play"])
 
         let nextRes = await service.execute(action: "next", level: nil, delta: nil, muted: nil)
         #expect(nextRes.ok)
