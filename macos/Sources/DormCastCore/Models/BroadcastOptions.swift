@@ -46,6 +46,8 @@ public struct BroadcastOptions: Codable, Equatable, Sendable {
     public var outputDeviceId: String?
     public var hostHardwareCorrectionMs: Int
     public var remoteControlEnabled: Bool
+    // Older settings have no key. Missing and false both leave the second listener off.
+    public var tailnetEnabled: Bool?
 
     public init(
         name: String = "宿舍之音",
@@ -57,7 +59,8 @@ public struct BroadcastOptions: Codable, Equatable, Sendable {
         captureDeviceId: String? = nil,
         outputDeviceId: String? = nil,
         hostHardwareCorrectionMs: Int = 0,
-        remoteControlEnabled: Bool = true
+        remoteControlEnabled: Bool = true,
+        tailnetEnabled: Bool = false
     ) {
         self.name = name
         self.port = port
@@ -69,6 +72,7 @@ public struct BroadcastOptions: Codable, Equatable, Sendable {
         self.outputDeviceId = outputDeviceId
         self.hostHardwareCorrectionMs = hostHardwareCorrectionMs
         self.remoteControlEnabled = remoteControlEnabled
+        self.tailnetEnabled = tailnetEnabled
     }
 
     public func validate() throws {

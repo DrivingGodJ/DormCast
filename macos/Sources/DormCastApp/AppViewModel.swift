@@ -89,6 +89,9 @@ public final class AppViewModel: ObservableObject {
     @Published public var joinURL: String = ""
     @Published public var ipJoinURL: String = ""
     @Published public var useIPv4Join: Bool = false
+    @Published public var tailnetAddress: String?
+    @Published public var tailnetJoinURL: String?
+    @Published public private(set) var showingTailnet = false
     @Published public var qrImage: NSImage?
     @Published public var didCopyLink: Bool = false
 
@@ -189,6 +192,7 @@ public final class AppViewModel: ObservableObject {
 
     public var displayedJoinURL: String {
         guard isBroadcasting else { return "" }
+        if showingTailnet, let url = tailnetJoinURL { return url }
         if useIPv4Join || !fixedAddressAvailable {
             return ipJoinURL.isEmpty ? joinURL : ipJoinURL
         }
@@ -289,6 +293,7 @@ public final class AppViewModel: ObservableObject {
         guard canEditBroadcastConfig else { return }
         let env = await backend.discoverEnvironment()
         lanInterfaces = env.interfaces
+        tailnetAddress = env.tailnetAddress
         captureDevices = env.captureDevices
         outputDevices = env.outputDevices
         conflictingAudioMixers = env.conflictingAudioMixers
@@ -356,6 +361,12 @@ public final class AppViewModel: ObservableObject {
         let clamped = min(1000, max(-500, ms))
         options.hostHardwareCorrectionMs = clamped
         backend.setHostHardwareCorrectionMs(clamped)
+        persistOptionsSilently()
+    }
+
+    public func updateTailnet(_ enabled: Bool) {
+        guard canEditBroadcastConfig else { return }
+        options.tailnetEnabled = enabled
         persistOptionsSilently()
     }
 
@@ -457,13 +468,24 @@ public final class AppViewModel: ObservableObject {
         peakLevel = 0
         joinURL = ""
         ipJoinURL = ""
+        showingTailnet = false
+        tailnetJoinURL = nil
         qrImage = nil
         lastQRSource = nil
         addressStatus = selectedInterface?.address ?? "未广播"
         statusDetail = "广播已停止"
     }
 
+    public func showTailnetLink() {
+        guard isBroadcasting, tailnetJoinURL != nil else { return }
+        showingTailnet = true
+        didCopyLink = false
+        refreshQRCodeIfNeeded()
+    }
+
     public func setJoinMode(useIPv4: Bool) {
+        showingTailnet = false
+        didCopyLink = false
         if !useIPv4 && !fixedAddressAvailable {
             useIPv4Join = true
             UserDefaults.standard.set(true, forKey: DefaultsKey.useIPv4Join)
@@ -489,7 +511,7 @@ public final class AppViewModel: ObservableObject {
     }
 
     public func openJoinURLInBrowser() {
-        guard let url = URL(string: displayedJoinURL), !displayedJoinURL.isEmpty else { return }
+        guard !showingTailnet, let url = URL(string: displayedJoinURL), !displayedJoinURL.isEmpty else { return }
         NSWorkspace.shared.open(url)
     }
 
@@ -560,6 +582,10 @@ public final class AppViewModel: ObservableObject {
 
     public func connectToRoom(_ room: SavedReceiverRoom) async {
         guard !receiveModeLocked else { return }
+        if LanInterface.isTailnetIPv4(room.host) && room.token.isEmpty {
+            statusDetail = "请粘贴主机的完整 Tailnet 链接，包含 #join= 后的密钥"
+            return
+        }
         statusDetail = "正在连接 \(room.name)…"
         savedRooms = backend.saveRoom(room)
         do {
@@ -761,6 +787,8 @@ public final class AppViewModel: ObservableObject {
             fixedAddressAvailable = status.fixedAddressAvailable
             joinURL = status.joinURL
             ipJoinURL = status.ipJoinURL
+            tailnetJoinURL = status.tailnetJoinURL
+            if tailnetJoinURL == nil { showingTailnet = false }
             if !fixedAddressAvailable && !useIPv4Join {
                 useIPv4Join = true
             }
@@ -769,8 +797,8 @@ public final class AppViewModel: ObservableObject {
             } else {
                 broadcastStartedAt = Date()
             }
-            if !status.networkAvailable || status.audioFailureMessage != nil {
-                let failureMsg = status.audioFailureMessage ?? "网络已断开"
+            if !status.networkAvailable || !status.tailnetAvailable || status.audioFailureMessage != nil {
+                let failureMsg = status.audioFailureMessage ?? (status.tailnetAvailable ? "网络已断开" : "Tailscale 网卡已断开，请刷新或关闭跨网接收")
                 await stopBroadcast()
                 statusDetail = failureMsg
             }

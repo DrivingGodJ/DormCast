@@ -5,6 +5,54 @@ import Testing
 
 @Suite("TimelineStream Integration Tests")
 struct TimelineStreamTests {
+    @Test("Tailnet is opt-in, scoped to its tunnel, and never accepts a LAN cover token")
+    func tailnetPolicy() async throws {
+        var json = try #require(try JSONSerialization.jsonObject(with: JSONEncoder().encode(
+            BroadcastOptions(name: "Existing", port: 9012))) as? [String: Any])
+        json.removeValue(forKey: "tailnetEnabled")
+        let legacy = try JSONDecoder().decode(BroadcastOptions.self, from: JSONSerialization.data(withJSONObject: json))
+        #expect(legacy.tailnetEnabled != true)
+        #expect(legacy.port == 9012 && legacy.name == "Existing")
+        #expect(LanInterface.isTailnetIPv4("100.64.0.0"))
+        #expect(LanInterface.isTailnetIPv4("100.127.255.255"))
+        #expect(!LanInterface.isTailnetIPv4("100.63.255.255"))
+        #expect(!LanInterface.isTailnetIPv4("100.128.0.0"))
+        #expect(!LanInterface.isPrivate("100.88.0.1"))
+        #expect(!LanInterface.isTailscaleDevice(name: "utun1", hasTailnetIPv6: false))
+        #expect(!LanInterface.isTailscaleDevice(name: "en0", hasTailnetIPv6: true))
+        #expect(LanInterface.isTailscaleDevice(name: "utun3", hasTailnetIPv6: true))
+        let lan = LanInterfaceInfo(id: "en0", name: "LAN", address: "192.168.5.1",
+                                   mask: "255.255.255.0", hasGateway: true, isPhysical: true)
+        let ts = LanInterfaceInfo(id: "utun3", name: "Tailscale", address: "100.101.102.103",
+                                  mask: "255.192.0.0", hasGateway: false, isPhysical: false)
+        let identity = JoinIdentity.resolve(file: nil, backup: nil, machineKey: "test")
+        let token = try #require(identity.tailnetToken)
+        #expect(token != identity.token)
+        #expect(JoinIdentity.resolve(file: identity, backup: nil, machineKey: "test").tailnetToken == token)
+        let server = BroadcastServer(options: BroadcastOptions(tailnetEnabled: true), interface: lan,
+                                     audio: MockOpusAudioEngine(), synchronization: SyncCoordinator(),
+                                     controller: MockStreamHostController(), identity: identity)
+        #expect(!server.authenticate(nil, tailnet: true))
+        #expect(!server.authenticate("", tailnet: true))
+        #expect(!server.authenticate(identity.token, tailnet: true))
+        #expect(!server.authenticate(token))
+        #expect(server.authenticate(token, tailnet: true))
+        let listener = HttpWebSocketServer(nic: ts, port: 8080, identityHostName: identity.hostName,
+            handlers: .init(authenticate: { _ in false }, coverProvider: { _ in nil },
+                            onSignalWebSocket: { _ in }, onStreamWebSocket: { _ in }), isTailnet: true)
+        let host = "\(ts.address):8080"
+        let peer = "100.92.91.90"
+        #expect(listener.permits(remote: peer, host: host, path: "/stream"))
+        #expect(listener.permits(remote: peer, host: host, path: "/cover/rev"))
+        #expect(!listener.permits(remote: peer, host: host, path: "/signal"))
+        #expect(!listener.permits(remote: peer, host: host, path: "/app.js"))
+        #expect(!listener.permits(remote: "192.168.5.2", host: host, path: "/stream"))
+        #expect(!listener.permits(remote: peer, host: "\(identity.hostName):8080", path: "/stream"))
+        #expect(!listener.permits(remote: peer, host: "\(ts.address):8081", path: "/stream"))
+        let room = try #require(SavedReceiverRoom.parseJoinUrl("http://\(host)/#join=\(token)"))
+        #expect(room.token == token && room.host == ts.address)
+    }
+
     @Test("Live BroadcastServer + BroadcastHost HTTP/WS security, /stream 8-byte LE Opus, PascalCase host-state, and NativeTimelineReceiver")
     func broadcastServerSecurityHttpWsStreamAndNativeTimelineReceiver() async throws {
         let nic = try #require(LanInterface.discover().first, "Expected active private RFC 1918 LAN interface")
@@ -47,6 +95,7 @@ struct TimelineStreamTests {
             Task { await host.stop() }
         }
 
+        #expect(host.tailnetJoinURL == nil)
         let ipJoinURL = try #require(host.ipJoinURL)
         let joinURL = try #require(host.joinURL)
         let parsedIp = try #require(URL(string: ipJoinURL))

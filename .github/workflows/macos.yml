@@ -1,0 +1,63 @@
+name: Build macOS
+
+on:
+  workflow_dispatch:
+  push:
+    branches: ['codex/**', main]
+    paths:
+      - 'macos/**'
+      - '.github/workflows/macos.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  macos:
+    runs-on: macos-26
+    timeout-minutes: 20
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Check Apple Silicon toolchain and dependencies
+        run: |
+          test "$(uname -m)" = arm64
+          swift --version
+          xcodebuild -version
+          for package in opus openssl@3; do
+            brew list --versions "$package" || brew install "$package"
+          done
+          test -f /opt/homebrew/opt/opus/lib/libopus.a
+          test -f /opt/homebrew/opt/openssl@3/lib/libssl.a
+      - name: Test Swift package
+        working-directory: macos
+        run: swift test --no-parallel
+      - name: Build and verify signed app
+        run: bash macos/scripts/build-app.sh
+      - name: Package and verify the disk image and archive
+        working-directory: macos/build
+        run: |
+          version=$(plutil -extract CFBundleShortVersionString raw DormCast.app/Contents/Info.plist)
+          prefix="DormCast-$version-macOS-arm64"
+          lipo -verify_arch arm64 DormCast.app/Contents/MacOS/DormCastApp
+          ditto -c -k --keepParent DormCast.app "$prefix.zip"
+          mkdir distribution
+          ditto DormCast.app distribution/DormCast.app
+          ln -s /Applications distribution/Applications
+          hdiutil create -volname DormCast -srcfolder distribution -format UDZO "$prefix.dmg"
+          hdiutil verify "$prefix.dmg"
+          mkdir mounted
+          hdiutil attach -readonly -nobrowse -mountpoint "$PWD/mounted" "$prefix.dmg"
+          trap 'hdiutil detach "$PWD/mounted"' EXIT
+          codesign --verify --deep --strict mounted/DormCast.app
+          cmp DormCast.app/Contents/MacOS/DormCastApp mounted/DormCast.app/Contents/MacOS/DormCastApp
+          shasum -a 256 "$prefix.dmg" "$prefix.zip"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: DormCast-macOS-arm64
+          if-no-files-found: error
+          path: |
+            macos/build/DormCast-*-macOS-arm64.dmg
+            macos/build/DormCast-*-macOS-arm64.zip

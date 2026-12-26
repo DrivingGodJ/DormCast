@@ -233,6 +233,16 @@ public struct SettingsView: View {
                     }
                 }
             }
+
+            Toggle("启用 Tailnet 跨网接收", isOn: Binding(
+                get: { vm.options.tailnetEnabled == true },
+                set: { vm.updateTailnet($0) }
+            ))
+            .disabled(!vm.canEditBroadcastConfig || (vm.tailnetAddress == nil && vm.options.tailnetEnabled != true))
+            Text(vm.tailnetAddress.map { "Tailscale · \($0)  仅限客户端，请只向可信设备分享完整链接。" }
+                 ?? "连接 Tailscale 后刷新网卡。关闭此项可仅使用局域网。")
+                .font(.system(size: 12))
+                .foregroundStyle(.secondary)
         }
         .padding(18)
         .dormCastGlassCard(cornerRadius: 22)

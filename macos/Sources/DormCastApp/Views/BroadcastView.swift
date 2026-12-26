@@ -539,12 +539,9 @@ public struct BroadcastView: View {
 
     private var joinAndQRCard: some View {
         VStack(alignment: .leading, spacing: 14) {
-            HStack {
-                Text("扫码加入")
-                    .font(.system(size: 16, weight: .semibold))
-                Spacer()
-                joinModeSegmentedPicker
-            }
+            Text("扫码加入")
+                .font(.system(size: 16, weight: .semibold))
+            joinModeSegmentedPicker
 
             HStack {
                 Spacer()
@@ -589,7 +586,7 @@ public struct BroadcastView: View {
                     Image(systemName: vm.fixedAddressAvailable ? "bonjour" : "network")
                         .font(.system(size: 11))
                         .foregroundStyle(vm.fixedAddressAvailable ? accent : .secondary)
-                    Text(vm.isBroadcasting ? vm.addressStatus : "支持 .local 固定地址与 IPv4 双模式")
+                    Text(vm.showingTailnet ? "请用客户端扫码或粘贴完整链接" : (vm.isBroadcasting ? vm.addressStatus : "支持 .local 固定地址与 IPv4 双模式"))
                         .font(.system(size: 11))
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
@@ -616,7 +613,7 @@ public struct BroadcastView: View {
                         .minimumScaleFactor(0.8)
                         .frame(maxWidth: .infinity)
                 }
-                .disabled(!vm.isBroadcasting || vm.displayedJoinURL.isEmpty)
+                .disabled(!vm.isBroadcasting || vm.showingTailnet || vm.displayedJoinURL.isEmpty)
                 .dormCastGlassButton()
             }
 
@@ -639,19 +636,25 @@ public struct BroadcastView: View {
     private var joinModeSegmentedPicker: some View {
         DormCastGlassContainer(spacing: 4) {
             HStack(spacing: 4) {
-                joinModePill(title: "固定地址", useIPv4: false, enabled: vm.isBroadcasting && vm.fixedAddressAvailable)
-                joinModePill(title: "IPv4", useIPv4: true, enabled: vm.isBroadcasting)
+                joinModePill(title: "固定地址", selected: !vm.showingTailnet && !vm.useIPv4Join && vm.fixedAddressAvailable,
+                             enabled: vm.isBroadcasting && vm.fixedAddressAvailable) { vm.setJoinMode(useIPv4: false) }
+                joinModePill(title: "IPv4", selected: !vm.showingTailnet && vm.useIPv4Join,
+                             enabled: vm.isBroadcasting) { vm.setJoinMode(useIPv4: true) }
+                if vm.tailnetJoinURL != nil {
+                    joinModePill(title: "Tailnet", selected: vm.showingTailnet,
+                                 enabled: vm.isBroadcasting) { vm.showTailnetLink() }
+                }
             }
             .padding(4)
             .dormCastGlassCard(cornerRadius: 999, tone: .clear)
         }
     }
 
-    private func joinModePill(title: String, useIPv4: Bool, enabled: Bool) -> some View {
-        let selected = vm.isBroadcasting && (vm.useIPv4Join == useIPv4 || (!vm.fixedAddressAvailable && useIPv4))
+    private func joinModePill(title: String, selected active: Bool, enabled: Bool, action: @escaping () -> Void) -> some View {
+        let selected = enabled && active
         return Button {
             withAnimation(.spring(response: 0.3, dampingFraction: 0.8)) {
-                vm.setJoinMode(useIPv4: useIPv4)
+                action()
             }
         } label: {
             Text(title)

@@ -324,7 +324,7 @@ public final class WebSocketConnection: @unchecked Sendable {
         try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
                 lock.withLock {
-                    if closed || eof {
+                    if closed || eof || Task.isCancelled {
                         cont.resume(throwing: WebSocketError.closed)
                         return
                     }
@@ -356,7 +356,7 @@ public final class WebSocketConnection: @unchecked Sendable {
                 receivedAny = true
                 lock.lock()
                 if readBuffer.count + n > 262_144 {
-                    closed = true
+                    eof = true
                     let waiter = readWaiter
                     readWaiter = nil
                     lock.unlock()
@@ -502,6 +502,7 @@ public final class HttpWebSocketServer: @unchecked Sendable {
     }
 
     private let nic: LanInterfaceInfo
+    private let isTailnet: Bool
     private let port: Int
     private let identityHostName: String
     private let handlers: RequestHandlerContext
@@ -520,12 +521,14 @@ public final class HttpWebSocketServer: @unchecked Sendable {
         nic: LanInterfaceInfo,
         port: Int,
         identityHostName: String,
-        handlers: RequestHandlerContext
+        handlers: RequestHandlerContext,
+        isTailnet: Bool = false
     ) {
         self.nic = nic
         self.port = port
         self.identityHostName = identityHostName
         self.handlers = handlers
+        self.isTailnet = isTailnet
     }
 
     deinit {
@@ -533,6 +536,9 @@ public final class HttpWebSocketServer: @unchecked Sendable {
     }
 
     public func start() throws {
+        guard isTailnet ? LanInterface.isTailnetIPv4(nic.address) : LanInterface.isPrivate(nic.address) else {
+            throw NSError(domain: NSPOSIXErrorDomain, code: Int(EADDRNOTAVAIL))
+        }
         let fd = Darwin.socket(AF_INET, SOCK_STREAM, IPPROTO_TCP)
         guard fd >= 0 else {
             throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
@@ -642,8 +648,8 @@ public final class HttpWebSocketServer: @unchecked Sendable {
             activeHttpConnections += 1
             lock.unlock()
 
-            connQueue.async { [weak self] in
-                self?.handleRawHttpClient(fd: clientFd, remoteIP: remoteIP)
+            connQueue.async { [self] in
+                handleRawHttpClient(fd: clientFd, remoteIP: remoteIP)
             }
         }
     }
@@ -693,15 +699,14 @@ public final class HttpWebSocketServer: @unchecked Sendable {
             return
         }
 
-        // 1. Same-subnet IPv4 check + Host header check
         let hostHeader = request.headers["host"]
-        if !nic.contains(remoteAddress: remoteIP) || !isValidHostHeader(hostHeader) {
-            sendSimpleResponse(fd: fd, status: 403, reason: "Forbidden", hostHeader: hostHeader)
+        let pathOnly = String(request.target.prefix { $0 != "?" })
+        guard !lock.withLock({ stopping }),
+              permits(remote: remoteIP, host: hostHeader, path: pathOnly) else {
+            sendSimpleResponse(fd: fd, status: 403, reason: "Forbidden")
             return
         }
-
         let securityHeaders = buildSecurityHeaders(hostHeader: hostHeader ?? "\(nic.address):\(port)")
-        let pathOnly = request.target.split(separator: "?", maxSplits: 1).first.map(String.init) ?? request.target
 
         // 2. WebSocket upgrades
         if isWebSocketUpgrade(request) {
@@ -793,6 +798,15 @@ public final class HttpWebSocketServer: @unchecked Sendable {
             return
         }
 
+        if isTailnet {
+            // No browser signaller on this listener. Do not run the LAN player's
+            // auto-reconnect loop or store the fragment in browser storage.
+            let notice = "请用宿舍之音客户端扫码或粘贴完整链接。浏览器收听请使用局域网地址。"
+            sendBodyResponse(fd: fd, status: 200, reason: "OK", contentType: "text/plain; charset=utf-8",
+                             body: Data(notice.utf8), extraHeaders: securityHeaders)
+            return
+        }
+
         if let asset = DormCastResources.loadStaticAsset(path: pathOnly) {
             sendBodyResponse(
                 fd: fd,
@@ -865,9 +879,17 @@ public final class HttpWebSocketServer: @unchecked Sendable {
             guard let colon = line.firstIndex(of: ":") else { continue }
             let name = line[..<colon].trimmingCharacters(in: .whitespaces).lowercased()
             let value = line[line.index(after: colon)...].trimmingCharacters(in: .whitespaces)
+            if name == "host" && headers[name] != nil { return nil }
             headers[name] = value
         }
         return HttpRequest(method: String(parts[0]).uppercased(), target: String(parts[1]), headers: headers)
+    }
+
+    // Each instance owns one explicitly bound socket. Host cannot select the policy.
+    func permits(remote: String, host: String?, path: String) -> Bool {
+        if !isTailnet { return nic.contains(remoteAddress: remote) && isValidHostHeader(host) }
+        guard LanInterface.isTailnetIPv4(remote), host == "\(nic.address):\(port)" else { return false }
+        return path == "/" || path == "/index.html" || path == "/stream" || path.hasPrefix("/cover/")
     }
 
     private func isValidHostHeader(_ hostHeader: String?) -> Bool {

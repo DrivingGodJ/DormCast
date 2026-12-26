@@ -104,6 +104,14 @@ public final class BroadcastHost: @unchecked Sendable {
         return server?.ipJoinURL
     }
 
+    public var tailnetJoinURL: String? {
+        stateLock.withLock { _server }?.tailnetJoinURL
+    }
+
+    public var tailnetAvailable: Bool {
+        stateLock.withLock { _server }?.tailnetAvailable ?? true
+    }
+
     public var addressStatus: String {
         stateLock.lock()
         let server = _server
@@ -345,6 +353,7 @@ public final class BroadcastHost: @unchecked Sendable {
             utc: ISO8601DateFormatter().string(from: Date()),
             running: server != nil,
             endpoint: server?.baseURL,
+            tailnetActive: server?.tailnetJoinURL != nil,
             fixedHost: dependencies.fixedHostName(),
             fixedAddressAvailable: server?.fixedAddressAvailable ?? false,
             addressStatus: server?.addressStatus ?? "尚未广播",
@@ -372,6 +381,7 @@ private struct DiagnosticsPayload: Encodable {
     var utc: String
     var running: Bool
     var endpoint: String?
+    var tailnetActive: Bool
     var fixedHost: String
     var fixedAddressAvailable: Bool
     var addressStatus: String

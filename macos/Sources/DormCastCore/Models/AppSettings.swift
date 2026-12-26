@@ -326,6 +326,7 @@ public struct JoinIdentity: Codable, Equatable, Sendable {
     public var hostName: String
     public var token: String
     public var machineFingerprint: String?
+    public var tailnetToken: String?
 
     public init(hostName: String, token: String, machineFingerprint: String? = nil) {
         self.hostName = hostName
@@ -349,17 +350,25 @@ public struct JoinIdentity: Codable, Equatable, Sendable {
             return candidate.machineFingerprint == nil || candidate.machineFingerprint == fingerprint
         }
 
-        if let recovered = isOwn(backup) ? backup : (isOwn(file) ? file : nil) {
-            return JoinIdentity(hostName: recovered.hostName, token: recovered.token, machineFingerprint: fingerprint)
+        if var recovered = isOwn(backup) ? backup : (isOwn(file) ? file : nil) {
+            recovered.machineFingerprint = fingerprint
+            if recovered.tailnetToken == recovered.token ||
+                recovered.tailnetToken?.range(of: #"^[a-f0-9]{64}$"#, options: .regularExpression) == nil {
+                recovered.tailnetToken = randomToken()
+            }
+            return recovered
         }
+        var identity = JoinIdentity(hostName: "dormcast-\(fingerprint.prefix(16)).local",
+                                    token: randomToken(), machineFingerprint: fingerprint)
+        identity.tailnetToken = randomToken()
+        return identity
+    }
 
-        var bytes = [UInt8](repeating: 0, count: 32)
-        _ = SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes)
-        let randomToken = bytes.map { String(format: "%02x", $0) }.joined()
-        return JoinIdentity(
-            hostName: "dormcast-\(fingerprint.prefix(16)).local",
-            token: randomToken,
-            machineFingerprint: fingerprint
-        )
+    private static func randomToken() -> String {
+
+        var generator = SystemRandomNumberGenerator()
+        return (0..<32).map { _ in
+            String(format: "%02x", UInt8.random(in: .min ... .max, using: &generator))
+        }.joined()
     }
 }

@@ -131,6 +131,48 @@ public enum LanInterface {
         return false
     }
 
+    // macOS calls many unrelated VPNs utun*. Match the Tailscale IPv6 prefix
+    // on the same interface before using an otherwise ambiguous CGNAT address.
+    public static func discoverTailnet() -> LanInterfaceInfo? {
+        var first: UnsafeMutablePointer<ifaddrs>?
+        guard getifaddrs(&first) == 0, let head = first else { return nil }
+        defer { freeifaddrs(head) }
+
+        var candidates: [String: String] = [:]
+        var tailscaleInterfaces = Set<String>()
+        var cursor: UnsafeMutablePointer<ifaddrs>? = head
+        while let item = cursor {
+            defer { cursor = item.pointee.ifa_next }
+            let flags = Int32(item.pointee.ifa_flags)
+            guard flags & IFF_UP != 0, flags & IFF_LOOPBACK == 0,
+                  let addr = item.pointee.ifa_addr else { continue }
+            let name = String(cString: item.pointee.ifa_name)
+            guard name.hasPrefix("utun") || name.hasPrefix("tailscale") else { continue }
+            if addr.pointee.sa_family == UInt8(AF_INET),
+               let ip = ipv4String(from: addr), isTailnetIPv4(ip) {
+                candidates[name] = ip
+            } else if addr.pointee.sa_family == UInt8(AF_INET6) {
+                let address = addr.withMemoryRebound(to: sockaddr_in6.self, capacity: 1) { $0.pointee.sin6_addr }
+                if withUnsafeBytes(of: address, { $0.starts(with: [0xfd, 0x7a, 0x11, 0x5c, 0xa1, 0xe0]) }) {
+                    tailscaleInterfaces.insert(name)
+                }
+            }
+        }
+        let names = candidates.keys.filter { isTailscaleDevice(name: $0, hasTailnetIPv6: tailscaleInterfaces.contains($0)) }
+        guard names.count == 1, let name = names.first, let ip = candidates[name] else { return nil }
+        return LanInterfaceInfo(id: name, name: "Tailscale", address: ip, mask: "255.192.0.0",
+                                hasGateway: false, isPhysical: false)
+    }
+
+    static func isTailscaleDevice(name: String, hasTailnetIPv6: Bool) -> Bool {
+        name.hasPrefix("tailscale") || (name.hasPrefix("utun") && hasTailnetIPv6)
+    }
+
+    public static func isTailnetIPv4(_ address: String) -> Bool {
+        guard let octets = LanInterfaceInfo.parseIPv4Octets(address) else { return false }
+        return octets.0 == 100 && (64...127).contains(octets.1)
+    }
+
     // MARK: - Helpers
 
     private static func ipv4String(from sa: UnsafeMutablePointer<sockaddr>) -> String? {

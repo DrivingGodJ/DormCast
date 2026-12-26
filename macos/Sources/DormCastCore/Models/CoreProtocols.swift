@@ -60,6 +60,7 @@ public protocol ClientSessionProtocol: AnyObject, Sendable {
     func snapshot() -> ClientSnapshot
     func pushHostState()
     func enqueue(_ frame: EncodedFrame)
+    func run() async
     func end() async
 }
 
@@ -94,6 +95,8 @@ public protocol BroadcastServerProtocol: AnyObject, Sendable {
     var baseURL: String { get }
     var joinURL: String { get }
     var ipJoinURL: String { get }
+    var tailnetJoinURL: String? { get }
+    var tailnetAvailable: Bool { get }
 
     func authenticate(_ token: String?) -> Bool
     func control(action: String, level: Float?, delta: Float?, muted: Bool?, position: Double?) async -> HostControlResult

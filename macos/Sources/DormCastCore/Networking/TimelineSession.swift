@@ -130,6 +130,7 @@ public final class TimelineSession: ClientSessionProtocol, @unchecked Sendable {
     public let id: String = String(UUID().uuidString.replacingOccurrences(of: "-", with: "").prefix(8)).lowercased()
 
     private let socket: WebSocketConnection
+    private let tailnet: Bool
     private unowned let server: BroadcastServer
     private let lock = NSLock()
     private let jsonDecoder = JSONDecoder()
@@ -144,7 +145,8 @@ public final class TimelineSession: ClientSessionProtocol, @unchecked Sendable {
     private var _sentFrames: Int64 = 0
     private var _droppedFrames: Int64 = 0
 
-    public init(socket: WebSocketConnection, server: BroadcastServer) {
+    public init(socket: WebSocketConnection, server: BroadcastServer, tailnet: Bool = false) {
+        self.tailnet = tailnet
         self.socket = socket
         self.server = server
         self.outgoing = TimelineOutgoingQueue { [weak self] in
@@ -175,7 +177,7 @@ public final class TimelineSession: ClientSessionProtocol, @unchecked Sendable {
         return ClientSnapshot(
             id: id,
             name: name,
-            state: auth ? "原生时间轴" : "authenticating",
+            state: auth ? (tailnet ? "Tailnet 时间轴" : "原生时间轴") : "authenticating",
             localPreview: false,
             background: false,
             sendDelayMs: 0,
@@ -231,7 +233,7 @@ public final class TimelineSession: ClientSessionProtocol, @unchecked Sendable {
             let hello = try SessionWireHelpers.parseJSONObject(helloData)
             let isHello = (hello["type"] as? String) == "hello"
             let token = hello["token"] as? String
-            let tokenValid = (token == nil || token?.isEmpty == true) || server.authenticate(token)
+            let tokenValid = (!tailnet && (token ?? "").isEmpty) || server.authenticate(token, tailnet: tailnet)
             guard isHello && tokenValid else {
                 await socket.close(code: 1008, reason: "加入链接无效，请重新扫码")
                 return
@@ -247,7 +249,7 @@ public final class TimelineSession: ClientSessionProtocol, @unchecked Sendable {
             let welcome = TimelineWelcomeWire(
                 id: id,
                 name: server.options.name,
-                coverToken: server.joinToken,
+                coverToken: server.joinToken(tailnet: tailnet),
                 frameMs: server.options.frameMs,
                 sampleRate: BroadcastOptions.defaultSampleRate,
                 channels: BroadcastOptions.defaultChannels,

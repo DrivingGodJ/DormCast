@@ -18,6 +18,8 @@ public struct BroadcastRuntimeStatus: Sendable {
     public var fixedAddressAvailable: Bool
     public var joinURL: String
     public var ipJoinURL: String
+    public var tailnetJoinURL: String?
+    public var tailnetAvailable: Bool = true
     public var conflictingAudioMixers: [String]
 
     public static let idle = BroadcastRuntimeStatus(
@@ -40,6 +42,7 @@ public struct BroadcastRuntimeStatus: Sendable {
 
 public struct AudioEnvironmentSnapshot: Sendable {
     public var interfaces: [LanInterfaceInfo]
+    public var tailnetAddress: String?
     public var captureDevices: [AudioDeviceChoice]
     public var outputDevices: [AudioDeviceChoice]
     public var defaultOutputDeviceId: String?
@@ -119,7 +122,7 @@ public final class SystemDormCastBackend: DormCastBackend {
     private var lastRxCoverData: Data?
 
     public init(
-        currentVersion: String = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.9.3"
+        currentVersion: String = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.9.4"
     ) {
         self.currentVersion = currentVersion
         let np = NowPlayingService()
@@ -209,6 +212,7 @@ public final class SystemDormCastBackend: DormCastBackend {
             let mixers = Self.conflictingMixerNames()
             return AudioEnvironmentSnapshot(
                 interfaces: interfaces,
+                tailnetAddress: LanInterface.discoverTailnet()?.address,
                 captureDevices: captureDevices,
                 outputDevices: outputDevices,
                 defaultOutputDeviceId: defaultOutputId,
@@ -264,6 +268,8 @@ public final class SystemDormCastBackend: DormCastBackend {
             fixedAddressAvailable: broadcastHost.fixedAddressAvailable,
             joinURL: broadcastHost.joinURL ?? "",
             ipJoinURL: broadcastHost.ipJoinURL ?? "",
+            tailnetJoinURL: broadcastHost.tailnetJoinURL,
+            tailnetAvailable: broadcastHost.tailnetAvailable,
             conflictingAudioMixers: Self.conflictingMixerNames()
         )
     }

@@ -12,6 +12,9 @@ public final class BroadcastServer: BroadcastServerProtocol, @unchecked Sendable
     private let ownsController: Bool
     private let identity: JoinIdentity
     private let tokenBytes: [UInt8]
+    private let tailnetTokenBytes: [UInt8]
+    private var tailnetInterface: LanInterfaceInfo?
+    private var tailnetServer: HttpWebSocketServer?
     private let publisher = StableAddressPublisher()
 
     private let lock = NSLock()
@@ -26,7 +29,19 @@ public final class BroadcastServer: BroadcastServerProtocol, @unchecked Sendable
     public var hostControl: HostControlState { controller.controlState }
     public var addressStatus: String { publisher.status }
     public var fixedAddressAvailable: Bool { publisher.isAvailable }
-    internal var joinToken: String { identity.token }
+    public var tailnetJoinURL: String? {
+        guard let nic = lock.withLock({ tailnetInterface }), let token = identity.tailnetToken else { return nil }
+        return "http://\(nic.address):\(options.port)/#join=\(token)"
+    }
+
+    public var tailnetAvailable: Bool {
+        guard let nic = lock.withLock({ tailnetInterface }) else { return true }
+        return LanInterface.discoverTailnet() == nic
+    }
+
+    func joinToken(tailnet: Bool) -> String {
+        tailnet ? (identity.tailnetToken ?? "") : identity.token
+    }
 
     public var baseURL: String {
         "http://\(interface.address):\(options.port)"
@@ -71,9 +86,16 @@ public final class BroadcastServer: BroadcastServerProtocol, @unchecked Sendable
         self.ownsController = ownsController
         self.identity = identity
         self.tokenBytes = Self.decodeHex(identity.token) ?? []
+        self.tailnetTokenBytes = identity.tailnetToken.flatMap(Self.decodeHex) ?? []
     }
 
     public func authenticate(_ token: String?) -> Bool {
+        authenticate(token, tailnet: false)
+    }
+
+    func authenticate(_ token: String?, tailnet: Bool) -> Bool {
+        if tailnet && options.tailnetEnabled != true { return false }
+        let tokenBytes = tailnet ? tailnetTokenBytes : self.tokenBytes
         guard let token, token.count == 64,
               let candidate = Self.decodeHex(token),
               candidate.count == tokenBytes.count,
@@ -106,12 +128,10 @@ public final class BroadcastServer: BroadcastServerProtocol, @unchecked Sendable
         }
     }
 
-    public func start() async throws {
-        try options.validate()
-
+    private func makeListener(on nic: LanInterfaceInfo, tailnet: Bool) -> HttpWebSocketServer {
         let context = HttpWebSocketServer.RequestHandlerContext(
             authenticate: { [weak self] token in
-                self?.authenticate(token) ?? false
+                self?.authenticate(token, tailnet: tailnet) ?? false
             },
             coverProvider: { [weak self] revision in
                 self?.controller.cover(revision: revision)
@@ -120,20 +140,46 @@ public final class BroadcastServer: BroadcastServerProtocol, @unchecked Sendable
                 await self?.runSignalSession(ws)
             },
             onStreamWebSocket: { [weak self] ws in
-                await self?.runStreamSession(ws)
+                await self?.runStreamSession(ws, tailnet: tailnet)
             }
         )
 
-        let server = HttpWebSocketServer(
-            nic: interface,
+        return HttpWebSocketServer(
+            nic: nic,
             port: options.port,
             identityHostName: identity.hostName,
-            handlers: context
+            handlers: context,
+            isTailnet: tailnet
         )
-        try server.start()
+    }
+
+    public func start() async throws {
+        try options.validate()
+        let server = makeListener(on: interface, tailnet: false)
+        var tunnel: LanInterfaceInfo?
+        if options.tailnetEnabled == true {
+            guard let nic = LanInterface.discoverTailnet(), tailnetTokenBytes.count == 32,
+                  tailnetTokenBytes != tokenBytes else {
+                throw NSError(domain: "DormCast.Tailnet", code: 1, userInfo: [
+                    NSLocalizedDescriptionKey: "无法确认 Tailscale 网卡，请连接 Tailscale 后刷新，或关闭跨网接收。"
+                ])
+            }
+            tunnel = nic
+        }
+        let remote = tunnel.map { makeListener(on: $0, tailnet: true) }
+        do {
+            try server.start()
+            try remote?.start()
+        } catch {
+            server.stop()
+            remote?.stop()
+            throw error
+        }
 
         lock.withLock {
             self.httpServer = server
+            self.tailnetServer = remote
+            self.tailnetInterface = tunnel
             self.stopped = false
         }
 
@@ -154,19 +200,21 @@ public final class BroadcastServer: BroadcastServerProtocol, @unchecked Sendable
     }
 
     public func stop() async {
-        let stopState: (sessions: [ClientSessionProtocol], tasks: [Task<Void, Never>], server: HttpWebSocketServer?)? = lock.withLock {
+        let stopState: (sessions: [ClientSessionProtocol], tasks: [Task<Void, Never>], servers: [HttpWebSocketServer])? = lock.withLock {
             if stopped { return nil }
             stopped = true
             let s = Array(clientsDict.values)
             let t = Array(tasksDict.values)
-            let srv = httpServer
+            let servers = [httpServer, tailnetServer].compactMap { $0 }
             httpServer = nil
-            return (s, t, srv)
+            tailnetServer = nil
+            tailnetInterface = nil
+            return (s, t, servers)
         }
         guard let stopState else { return }
         let sessions = stopState.sessions
         let tasks = stopState.tasks
-        let server = stopState.server
+        for server in stopState.servers { server.stop() }
 
         audio.onFrameReady = nil
         controller.onStateChanged = nil
@@ -181,22 +229,14 @@ public final class BroadcastServer: BroadcastServerProtocol, @unchecked Sendable
             }
         }
 
-        // Wait up to 800 ms for session writers to deliver the ended notice, then cancel remaining tasks.
-        await withTaskGroup(of: Void.self) { group in
-            group.addTask {
-                for t in tasks { await t.value }
-            }
-            group.addTask {
-                try? await Task.sleep(nanoseconds: 800_000_000)
-            }
-            _ = await group.next()
-            group.cancelAll()
+        // Awaiting task.value in a cancelled task group still waits for a client
+        // stuck before hello. Give established sessions time to flush, then cancel.
+        for _ in 0..<40 {
+            if lock.withLock({ tasksDict.isEmpty }) { break }
+            try? await Task.sleep(nanoseconds: 20_000_000)
         }
-
-        for t in tasks {
-            t.cancel()
-        }
-        server?.stop()
+        for task in tasks { task.cancel() }
+        for task in tasks { await task.value }
     }
 
     // MARK: - Internal Session Lifecycle & Audio Fan-Out
@@ -211,30 +251,27 @@ public final class BroadcastServer: BroadcastServerProtocol, @unchecked Sendable
     }
 
     private func runSignalSession(_ ws: WebSocketConnection) async {
-        let session = ClientSession(socket: ws, server: self)
-        let task = Task {
-            await session.run()
-        }
-        registerSession(session, task: task)
-        await task.value
-        unregisterSession(id: session.id)
+        await runSession(ClientSession(socket: ws, server: self), socket: ws)
     }
 
-    private func runStreamSession(_ ws: WebSocketConnection) async {
-        let session = TimelineSession(socket: ws, server: self)
-        let task = Task {
-            await session.run()
-        }
-        registerSession(session, task: task)
-        await task.value
-        unregisterSession(id: session.id)
+    private func runStreamSession(_ ws: WebSocketConnection, tailnet: Bool) async {
+        await runSession(TimelineSession(socket: ws, server: self, tailnet: tailnet), socket: ws)
     }
 
-    private func registerSession(_ session: ClientSessionProtocol, task: Task<Void, Never>) {
-        lock.lock()
-        clientsDict[session.id] = session
-        tasksDict[session.id] = task
-        lock.unlock()
+    private func runSession(_ session: ClientSessionProtocol, socket: WebSocketConnection) async {
+        let task: Task<Void, Never>? = lock.withLock {
+            guard !stopped, clientsDict.count < HttpWebSocketServer.maxWebSocketSlots else { return nil }
+            let task = Task { await session.run() }
+            clientsDict[session.id] = session
+            tasksDict[session.id] = task
+            return task
+        }
+        guard let task else {
+            await socket.close(code: 1013, reason: "Broadcast unavailable")
+            return
+        }
+        await task.value
+        unregisterSession(id: session.id)
     }
 
     private func unregisterSession(id: String) {
