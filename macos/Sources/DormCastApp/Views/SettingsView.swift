@@ -9,7 +9,9 @@ public struct SettingsView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 22) {
                 HStack(spacing: 16) {
-                    Image(nsImage: NSApp.applicationIconImage).resizable().frame(width: 72, height: 72)
+                    Image(nsImage: NSApp.applicationIconImage).resizable()
+                        .frame(width: 72, height: 72)
+                        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
                     VStack(alignment: .leading, spacing: 4) {
                         Text("宿舍之音 · DormCast").font(.title2.bold())
                         Text("版本 v\(vm.appVersion)").foregroundStyle(.secondary)

@@ -42,7 +42,8 @@ public struct MainShellView: View {
             }
         } detail: {
             let palette = vm.activeThemePalette
-            Group {
+            ZStack {
+                AmbientArtworkBackdrop(palette: palette, hasArtwork: vm.activeBackdropCover != nil)
                 switch vm.selectedTab {
                 case .broadcast: BroadcastView(vm: vm)
                 case .receive: ReceiveView(vm: vm)
@@ -50,7 +51,7 @@ public struct MainShellView: View {
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background { AmbientArtworkBackdrop(palette: palette, coverImage: vm.activeBackdropCover) }
+            .scrollContentBackground(.hidden)
             .navigationTitle(vm.selectedTab.title)
             .navigationSubtitle(vm.statusDetail)
             .toolbar {

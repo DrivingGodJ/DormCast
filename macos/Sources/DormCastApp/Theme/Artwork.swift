@@ -5,26 +5,21 @@ struct AmbientArtworkBackdrop: View {
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.colorScheme) private var scheme
     let palette: DormCastThemePalette
-    let coverImage: NSImage?
+    let hasArtwork: Bool
 
     var body: some View {
         ZStack {
             Color(nsColor: .windowBackgroundColor)
             if !reduceTransparency {
-                if let coverImage {
-                    GeometryReader { proxy in
-                        Image(nsImage: coverImage)
-                            .resizable()
-                            .scaledToFill()
-                            .frame(width: proxy.size.width, height: proxy.size.height)
-                            .clipped()
-                            .blur(radius: 90, opaque: true)
-                            .opacity(scheme == .dark ? 0.18 : 0.12)
-                    }
-                }
-                LinearGradient(colors: [coverImage == nil ? Color.accentColor.opacity(0.07) : palette.ambientPrimary.opacity(0.45),
-                                        .clear, Color.accentColor.opacity(0.025)],
-                               startPoint: .topLeading, endPoint: .bottomTrailing)
+                // A subtle wash sampled from the artwork keeps controls readable
+                // without blurring or redrawing a full-size album image as it scrolls.
+                LinearGradient(
+                    colors: !hasArtwork
+                        ? [Color.accentColor.opacity(0.065), .clear]
+                        : [palette.ambientPrimary.opacity(scheme == .dark ? 0.66 : 0.50),
+                           .clear, palette.ambientSecondary.opacity(0.38)],
+                    startPoint: .topLeading, endPoint: .bottomTrailing
+                )
             }
         }
         .ignoresSafeArea()
