@@ -55,12 +55,21 @@ jobs:
         run: |
           version=$(plutil -extract CFBundleShortVersionString raw DormCast.app/Contents/Info.plist)
           prefix="DormCast-$version-macOS-arm64"
-          lipo -verify_arch arm64 DormCast.app/Contents/MacOS/DormCastApp
+          lipo DormCast.app/Contents/MacOS/DormCastApp -verify_arch arm64
+          test -s DormCast.app/Contents/Resources/wwwroot/index.html
+          test -s DormCast.app/Contents/Resources/Licenses/OpenSSL.txt
+          test -s DormCast.app/Contents/Resources/Licenses/Opus.txt
           ditto -c -k --keepParent DormCast.app "$prefix.zip"
           mkdir distribution
-          ditto DormCast.app distribution/DormCast.app
+          ditto -x -k "$prefix.zip" distribution
+          codesign --verify --deep --strict distribution/DormCast.app
           ln -s /Applications distribution/Applications
-          hdiutil create -volname DormCast -srcfolder distribution -format UDZO "$prefix.dmg"
+          # DiskImages can transiently report "Resource busy" on hosted runners.
+          for attempt in 1 2 3; do
+            if hdiutil create -ov -volname DormCast -srcfolder distribution -format UDZO "$prefix.dmg"; then break; fi
+            if [[ "$attempt" = 3 ]]; then exit 1; fi
+            sleep 4
+          done
           hdiutil verify "$prefix.dmg"
           mkdir mounted
           hdiutil attach -readonly -nobrowse -mountpoint "$PWD/mounted" "$prefix.dmg"
@@ -69,6 +78,7 @@ jobs:
           cmp DormCast.app/Contents/MacOS/DormCastApp mounted/DormCast.app/Contents/MacOS/DormCastApp
           shasum -a 256 "$prefix.dmg" "$prefix.zip"
       - uses: actions/upload-artifact@v7
+        if: always() && hashFiles('macos/build/DormCast-*-macOS-arm64.zip') != ''
         with:
           name: DormCast-macOS-arm64
           if-no-files-found: error
