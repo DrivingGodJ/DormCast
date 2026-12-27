@@ -47,7 +47,16 @@ jobs:
           ln -sfn "$DORMCAST_DEPS/include/openssl" macos/Sources/COpenSSL/include/openssl
       - name: Test Swift package
         working-directory: macos
-        run: swift test --no-parallel
+        run: |
+          export DORMCAST_LAYOUT_OUTPUT="$PWD/.build/layout-checks"
+          mkdir -p "$DORMCAST_LAYOUT_OUTPUT"
+          swift test --no-parallel
+      - uses: actions/upload-artifact@v7
+        if: always() && hashFiles('macos/.build/layout-checks/*.png') != ''
+        with:
+          name: DormCast-macOS-layout
+          path: macos/.build/layout-checks/*.png
+          retention-days: 3
       - name: Build and verify signed app
         run: bash macos/scripts/build-app.sh
       - name: Package and verify the disk image and archive

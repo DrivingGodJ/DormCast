@@ -169,110 +169,110 @@ public struct ReceiveView: View {
                     }
                 }
 
-                        VStack(alignment: .leading, spacing: 6) {
-                            Text(snap.state)
-                                .font(.system(size: 12, weight: .semibold))
-                                .foregroundStyle(snap.connected ? accent : .secondary)
-                                .padding(.horizontal, 10)
-                                .padding(.vertical, 4)
-                                .dormCastGlassCard(cornerRadius: 999, tone: .clear, tint: snap.connected ? accent : nil)
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(snap.state)
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(snap.connected ? accent : .secondary)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 4)
+                        .dormCastGlassCard(cornerRadius: 999, tone: .clear, tint: snap.connected ? accent : nil)
 
-                            Text(snap.nowPlaying.title.isEmpty ? (vm.isReceiving ? snap.roomName : "未收听") : snap.nowPlaying.title)
-                                .font(.system(size: 20, weight: .semibold))
-                                .lineLimit(2)
+                    Text(snap.nowPlaying.title.isEmpty ? (vm.isReceiving ? snap.roomName : "未收听") : snap.nowPlaying.title)
+                        .font(.system(size: 20, weight: .semibold))
+                        .lineLimit(2)
 
-                            if !snap.nowPlaying.artist.isEmpty {
-                                Text(snap.nowPlaying.artist)
-                                    .font(.system(size: 13, weight: .medium))
-                                    .foregroundStyle(.secondary)
-                                    .lineLimit(1)
-                            }
-                            if !snap.nowPlaying.album.isEmpty {
-                                Text(snap.nowPlaying.album)
-                                    .font(.system(size: 12))
-                                    .foregroundStyle(.tertiary)
-                                    .lineLimit(1)
-                            }
-                        }
-                    }
-
-                    HStack(spacing: 10) {
-                        Button {
-                            vm.toggleReceiverPause()
-                        } label: {
-                            Label(snap.paused ? "继续" : "暂停", systemImage: snap.paused ? "play.fill" : "pause.fill")
-                                .frame(maxWidth: .infinity)
-                        }
-                        .disabled(!vm.isReceiving)
-                        .dormCastGlassProminentButton(tint: accent)
-
-                        Button {
-                            Task { await vm.disconnectReceiver() }
-                        } label: {
-                            Label("断开", systemImage: "xmark")
-                                .frame(maxWidth: .infinity)
-                        }
-                        .disabled(!vm.isReceiving)
-                        .dormCastGlassButton(tint: .red)
-                    }
-
-                    HStack {
-                        Text("输出设备")
-                            .font(.system(size: 12))
+                    if !snap.nowPlaying.artist.isEmpty {
+                        Text(snap.nowPlaying.artist)
+                            .font(.system(size: 13, weight: .medium))
                             .foregroundStyle(.secondary)
-                        Spacer()
-                        Picker(
-                            "输出设备",
-                            selection: Binding(
-                                get: { vm.rxOutputDeviceId ?? vm.outputDevices.first?.id ?? "" },
-                                set: { vm.selectReceiverOutputDevice($0) }
-                            )
-                        ) {
-                            if vm.outputDevices.isEmpty {
-                                Text("系统默认输出").tag("")
-                            } else {
-                                ForEach(vm.outputDevices) { dev in
-                                    Text(dev.displayTitle).tag(dev.id)
-                                }
-                            }
-                        }
-                        .labelsHidden()
-                        .frame(maxWidth: 230)
-                        .disabled(vm.receiveModeLocked)
+                            .lineLimit(1)
                     }
-
-                    VStack(alignment: .leading, spacing: 6) {
-                        HStack {
-                            Text("硬件校准 (ms)")
-                                .font(.system(size: 12))
-                                .foregroundStyle(.secondary)
-                            Spacer()
-                            Stepper(
-                                "\(vm.rxHardwareCorrectionMs) ms",
-                                value: Binding(
-                                    get: { vm.rxHardwareCorrectionMs },
-                                    set: { vm.updateReceiverHardwareCorrection($0) }
-                                ),
-                                in: 0...1000,
-                                step: 5
-                            )
-                            .font(.system(size: 12, design: .monospaced))
-                        }
-                        Slider(
-                            value: Binding(
-                                get: { Double(vm.rxHardwareCorrectionMs) },
-                                set: { vm.updateReceiverHardwareCorrection(Int($0.rounded())) }
-                            ),
-                            in: 0...1000,
-                            step: 5
-                        )
-                        .tint(accent)
+                    if !snap.nowPlaying.album.isEmpty {
+                        Text(snap.nowPlaying.album)
+                            .font(.system(size: 12))
+                            .foregroundStyle(.tertiary)
+                            .lineLimit(1)
                     }
-                    .disabled(!vm.isReceiving)
                 }
-                .padding(20)
-                .frame(maxWidth: .infinity)
-                .dormCastGlassCard(cornerRadius: 14)
+            }
+
+            HStack(spacing: 10) {
+                Button {
+                    vm.toggleReceiverPause()
+                } label: {
+                    Label(snap.paused ? "继续" : "暂停", systemImage: snap.paused ? "play.fill" : "pause.fill")
+                        .frame(maxWidth: .infinity)
+                }
+                .disabled(!vm.isReceiving)
+                .dormCastGlassProminentButton(tint: accent)
+
+                Button {
+                    Task { await vm.disconnectReceiver() }
+                } label: {
+                    Label("断开", systemImage: "xmark")
+                        .frame(maxWidth: .infinity)
+                }
+                .disabled(!vm.isReceiving)
+                .dormCastGlassButton(tint: .red)
+            }
+
+            HStack {
+                Text("输出设备")
+                    .font(.system(size: 12))
+                    .foregroundStyle(.secondary)
+                Spacer()
+                Picker(
+                    "输出设备",
+                    selection: Binding(
+                        get: { vm.rxOutputDeviceId ?? vm.outputDevices.first?.id ?? "" },
+                        set: { vm.selectReceiverOutputDevice($0) }
+                    )
+                ) {
+                    if vm.outputDevices.isEmpty {
+                        Text("系统默认输出").tag("")
+                    } else {
+                        ForEach(vm.outputDevices) { dev in
+                            Text(dev.displayTitle).tag(dev.id)
+                        }
+                    }
+                }
+                .labelsHidden()
+                .frame(maxWidth: 230)
+                .disabled(vm.receiveModeLocked)
+            }
+
+            VStack(alignment: .leading, spacing: 6) {
+                HStack {
+                    Text("硬件校准 (ms)")
+                        .font(.system(size: 12))
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Stepper(
+                        "\(vm.rxHardwareCorrectionMs) ms",
+                        value: Binding(
+                            get: { vm.rxHardwareCorrectionMs },
+                            set: { vm.updateReceiverHardwareCorrection($0) }
+                        ),
+                        in: 0...1000,
+                        step: 5
+                    )
+                    .font(.system(size: 12, design: .monospaced))
+                }
+                Slider(
+                    value: Binding(
+                        get: { Double(vm.rxHardwareCorrectionMs) },
+                        set: { vm.updateReceiverHardwareCorrection(Int($0.rounded())) }
+                    ),
+                    in: 0...1000,
+                    step: 5
+                )
+                .tint(accent)
+            }
+            .disabled(!vm.isReceiving)
+        }
+        .padding(20)
+        .frame(maxWidth: .infinity)
+        .dormCastGlassCard(cornerRadius: 14)
     }
 
     private func receiverDiagnosticsAndControlColumn(snap: ReceiverSnapshot, remoteActive: Bool) -> some View {

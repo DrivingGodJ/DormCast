@@ -103,6 +103,7 @@ public final class AppViewModel: ObservableObject {
     // MARK: - Receive State
     @Published public var discoveredHosts: [DiscoveredLanHost] = []
     @Published public var isScanningHosts: Bool = false
+    private var discoveryVisible = true
     @Published public var manualJoinInput: String = ""
     @Published public var isReceiving: Bool = false
     @Published public var receiverSnapshot: ReceiverSnapshot = .idle
@@ -546,11 +547,22 @@ public final class AppViewModel: ObservableObject {
 
     // MARK: - Receive Controls
 
+    public func setDiscoveryVisible(_ visible: Bool) {
+        discoveryVisible = visible
+        if visible {
+            startDiscoveryIfNeeded()
+        } else {
+            backend.stopDiscovery()
+            discoveredHosts = []
+            isScanningHosts = false
+        }
+    }
+
     public func startDiscoveryIfNeeded() {
-        guard !receiveModeLocked else { return }
+        guard selectedTab == .receive, discoveryVisible, !receiveModeLocked else { return }
         isScanningHosts = true
         backend.startDiscovery { [weak self] hosts in
-            guard let self, self.selectedTab == .receive else { return }
+            guard let self, self.discoveryVisible, self.selectedTab == .receive else { return }
             self.discoveredHosts = hosts
             self.isScanningHosts = false
         }

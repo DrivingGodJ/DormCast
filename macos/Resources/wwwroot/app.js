@@ -7,6 +7,10 @@
   const tailnet = /^100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.\d+\.\d+$/.test(location.hostname);
   let token = new URLSearchParams(location.hash.slice(1)).get('join') || '';
   let coverToken = '';
+  if (tailnet) {
+    el('networkLabel').textContent = 'Tailnet';
+    el('networkHint').textContent = '通过 Tailscale 连接';
+  }
   const clientName = window.DormCastAndroid ? 'Android 安卓客户端' : /iPhone|iPad/.test(navigator.userAgent) ? 'iPhone / iPad' : /Android/.test(navigator.userAgent) ? 'Android 浏览器' : /Macintosh/.test(navigator.userAgent) ? 'Mac 浏览器' : '电脑浏览器';
   const { SourceClock, sourceLatency, delayPlan, evaluateSyncGate } = window.DormCastSync;
   let ws, pc, audioContext, source, gain, fallback, stream, silentSink, delayNode, mediaOutput, mediaDestination;
@@ -607,7 +611,7 @@
           el('syncStatus').textContent = '主机预览模式';
         }
         const bitrate = Number.isFinite(message.bitrate) ? message.bitrate : 256000;
-        el('tech').textContent = `Opus ${Math.round(bitrate / 1000)}kbps · 48kHz · 立体声 · ${message.frameMs}ms 帧 · 局域网直连`;
+        el('tech').textContent = `Opus ${Math.round(bitrate / 1000)}kbps · 48kHz · 立体声 · ${message.frameMs}ms 帧 · ${tailnet ? "Tailnet" : "局域网直连"}`;
         const peer = new RTCPeerConnection({ iceServers: [], bundlePolicy: 'max-bundle' }); pc = peer;
         const transceiver = peer.addTransceiver('audio', { direction: 'recvonly' });
         const opus = RTCRtpReceiver.getCapabilities?.('audio')?.codecs?.filter(c => c.mimeType.toLowerCase() === 'audio/opus');

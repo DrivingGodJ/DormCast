@@ -1,0 +1,42 @@
+import AppKit
+import DormCastCore
+import SwiftUI
+import Testing
+@testable import DormCastApp
+
+// Render the real AppKit-hosted views on the Mac runner without starting a
+// broadcast, joining a room, or reading the display outside our own view.
+@MainActor
+@Test("Desktop pages fit standard and compact windows")
+func renderPages() throws {
+    guard let directory = ProcessInfo.processInfo.environment["DORMCAST_LAYOUT_OUTPUT"] else { return }
+    _ = NSApplication.shared
+    let vm = AppViewModel()
+    vm.lanInterfaces = [.init(id: "en0", name: "Wi-Fi", address: "192.168.1.20",
+                              mask: "255.255.255.0", hasGateway: true, isPhysical: true)]
+    vm.captureDevices = [.init(id: "tap", name: "系统音频")]
+    vm.outputDevices = [.init(id: "speakers", name: "MacBook Pro 扬声器")]
+    vm.discoveredHosts = [.init(serviceName: "dormcast-12345678-8080", hostName: "dormcast-12345678.local",
+                                ipAddress: "192.168.1.12", port: 8080, displayName: "宿舍之音"),
+                          .init(serviceName: "dormcast-11112222-8080", hostName: "100.100.0.5",
+                                ipAddress: "100.100.0.5", port: 8080, displayName: "一起听")]
+    for tab in DormCastTab.allCases {
+        vm.selectedTab = tab
+        for width in [1200, 780] {
+            let view = NSHostingView(rootView: MainShellView(vm: vm, startServices: false))
+            let rect = NSRect(x: 0, y: 0, width: CGFloat(width), height: 840)
+            let window = NSWindow(contentRect: rect, styleMask: .borderless, backing: .buffered, defer: false)
+            window.appearance = NSAppearance(named: width == 780 ? .darkAqua : .aqua)
+            window.contentView = view
+            view.frame = rect
+            view.layoutSubtreeIfNeeded()
+            let bitmap = try #require(view.bitmapImageRepForCachingDisplay(in: view.bounds))
+            view.cacheDisplay(in: view.bounds, to: bitmap)
+            let png = try #require(bitmap.representation(using: .png, properties: [:]))
+            #expect(png.count > 5000)
+            #expect(view.bounds.size == rect.size)
+            try png.write(to: URL(fileURLWithPath: directory).appendingPathComponent("\(tab.rawValue)-\(width).png"))
+            window.contentView = nil
+        }
+    }
+}

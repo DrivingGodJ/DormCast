@@ -5,7 +5,10 @@ public struct MainShellView: View {
     @ObservedObject var vm: AppViewModel
     @State private var sidebarCollapsed = false
 
-    public init(vm: AppViewModel) {
+    private let startServices: Bool
+
+    public init(vm: AppViewModel, startServices: Bool = true) {
+        self.startServices = startServices
         self.vm = vm
     }
 
@@ -48,7 +51,7 @@ public struct MainShellView: View {
         .frame(minWidth: 780, minHeight: 580)
         .onAppear {
             vm.updateColorScheme(colorScheme)
-            vm.startIfNeeded()
+            if startServices { vm.startIfNeeded() }
         }
         .onChange(of: colorScheme) { _, newScheme in
             vm.updateColorScheme(newScheme)

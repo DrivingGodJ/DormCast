@@ -275,7 +275,7 @@ public final class ClientSession: ClientSessionProtocol, @unchecked Sendable {
         return ClientSnapshot(
             id: id,
             name: name,
-            state: localPreview ? "主机网页预览" : (peer?.state ?? "authenticating"),
+            state: localPreview ? "主机网页预览" : (tailnet ? "Tailnet · " : "") + (peer?.state ?? "authenticating"),
             localPreview: localPreview,
             background: bg,
             sendDelayMs: peer?.sendDelayMs ?? 0,

@@ -14,7 +14,6 @@ public final class LanHostDiscovery: LanHostDiscoveryProtocol, @unchecked Sendab
     private var watching = false
     private var _hosts: [String: DiscoveredLanHost] = [:]
     private var _onChanged: (@Sendable ([DiscoveredLanHost]) -> Void)?
-    private var _disposed = false
     private var _started = false
 
     private var sharedConnection: DNSServiceRef?
@@ -60,6 +59,11 @@ public final class LanHostDiscovery: LanHostDiscoveryProtocol, @unchecked Sendab
 
     public init() {}
 
+    deinit {
+        // Explicit stop normally removes these references first.
+        stopOnQueue()
+    }
+
     public func start() {
         dnssdQueue.async {
             guard !self.watching else { return }
@@ -80,7 +84,8 @@ public final class LanHostDiscovery: LanHostDiscoveryProtocol, @unchecked Sendab
         stateLock.lock()
         for host in rooms { vpn[host.serviceName] = (host, now) }
         vpn = vpn.filter { now - $0.value.seen <= 11 }
-        _hosts = _hosts.filter { now - (lastLan[$0.key] ?? 0) <= 32 }
+        lastLan = lastLan.filter { now - $0.value <= 32 }
+        _hosts = _hosts.filter { lastLan[$0.key] != nil }
         stateLock.unlock()
         if before != hosts { notifyChanged() }
         if now >= nextBrowse {
@@ -118,7 +123,7 @@ public final class LanHostDiscovery: LanHostDiscoveryProtocol, @unchecked Sendab
 
     private func startOnQueue() {
         stateLock.lock()
-        let shouldStart = !_disposed && !_started
+        let shouldStart = !_started
         if shouldStart { _started = true }
         stateLock.unlock()
         guard shouldStart else { return }

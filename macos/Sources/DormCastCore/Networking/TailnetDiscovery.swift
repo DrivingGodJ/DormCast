@@ -11,6 +11,7 @@ final class TailnetDiscovery: @unchecked Sendable {
     private var bound: String?
     private var destinations: Set<String> = []
     private var nextRefresh: TimeInterval = 0
+    private var refreshing = false
 
     struct Notice: Codable {
         let v: String
@@ -71,9 +72,17 @@ final class TailnetDiscovery: @unchecked Sendable {
         schedule(every: 3) { [weak self] in
             guard let self, LanInterface.discoverTailnet() == nic else { return }
             let now = ProcessInfo.processInfo.systemUptime
-            if now >= self.nextRefresh {
+            if now >= self.nextRefresh && !self.refreshing {
                 self.nextRefresh = now + 15
-                self.destinations = Self.online(local: nic.address)
+                self.refreshing = true
+                DispatchQueue.global(qos: .utility).async { [weak self] in
+                    let peers = Self.online(local: nic.address)
+                    self?.queue.async { [weak self] in
+                        guard let self, self.timer != nil else { return }
+                        self.destinations = peers
+                        self.refreshing = false
+                    }
+                }
             }
             guard self.bindSocket(ip: nic.address, port: 0) else { return }
             for peer in self.destinations {
@@ -167,6 +176,7 @@ final class TailnetDiscovery: @unchecked Sendable {
             self.closeSocket()
             self.destinations = []
             self.nextRefresh = 0
+            self.refreshing = false
         }
     }
 

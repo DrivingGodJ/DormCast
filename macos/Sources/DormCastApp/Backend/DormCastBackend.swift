@@ -334,8 +334,9 @@ public final class SystemDormCastBackend: DormCastBackend {
     public func startDiscovery(onChanged: @escaping @MainActor ([DiscoveredLanHost]) -> Void) {
         if lanDiscovery == nil {
             let discovery = LanHostDiscovery()
-            discovery.onChanged = { hosts in
+            discovery.onChanged = { [weak self, weak discovery] hosts in
                 Task { @MainActor in
+                    guard let discovery, self?.lanDiscovery === discovery else { return }
                     onChanged(hosts)
                 }
             }

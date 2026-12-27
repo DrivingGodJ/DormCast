@@ -14,7 +14,7 @@ struct DormCastApp: App {
                 }
         }
         .windowStyle(.hiddenTitleBar)
-        .defaultSize(width: 1120, height: 760)
+        .defaultSize(width: 1200, height: 840)
         .commands {
             CommandGroup(replacing: .appTermination) {
                 Button("退出宿舍之音") {
@@ -62,6 +62,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         if isQuitting {
             return true
         }
+        viewModel?.setDiscoveryVisible(false)
         sender.orderOut(nil)
         return false
     }
@@ -196,6 +197,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         NSApp.activate(ignoringOtherApps: true)
         if let window = mainWindow ?? NSApp.windows.first(where: { !($0 is NSPanel) }) {
             window.makeKeyAndOrderFront(nil)
+            viewModel?.setDiscoveryVisible(true)
         }
     }
 

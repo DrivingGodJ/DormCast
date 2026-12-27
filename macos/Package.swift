@@ -66,6 +66,12 @@ let package = Package(
             ]
         ),
         .testTarget(
+            name: "DormCastLayoutTests",
+            dependencies: ["DormCastApp", "DormCastCore"],
+            path: "Tests/DormCastLayoutTests",
+            linkerSettings: [.unsafeFlags(staticLibraries)]
+        ),
+        .testTarget(
             name: "DormCastCoreTests",
             dependencies: ["DormCastCore"],
             path: "Tests/DormCastCoreTests",
