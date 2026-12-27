@@ -435,7 +435,7 @@ public final class ListenerPeer: ListenerPeerProtocol, @unchecked Sendable {
     private func handleIncomingDatagram(_ packet: Data, from srcAddr: sockaddr_in) {
         guard let firstByte = packet.first else { return }
         guard let remoteIP = Self.ipString(from: srcAddr),
-              nic.contains(remoteAddress: remoteIP) || remoteIP == signalAddress || remoteIP == "127.0.0.1" else {
+              nic.contains(remoteAddress: remoteIP) || remoteIP == signalAddress || (remoteIP == "127.0.0.1" && !LanInterface.isTailnetIPv4(nic.address)) else {
             return
         }
 

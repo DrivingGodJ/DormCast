@@ -798,15 +798,6 @@ public final class HttpWebSocketServer: @unchecked Sendable {
             return
         }
 
-        if isTailnet {
-            // No browser signaller on this listener. Do not run the LAN player's
-            // auto-reconnect loop or store the fragment in browser storage.
-            let notice = "请用宿舍之音客户端扫码或粘贴完整链接。浏览器收听请使用局域网地址。"
-            sendBodyResponse(fd: fd, status: 200, reason: "OK", contentType: "text/plain; charset=utf-8",
-                             body: Data(notice.utf8), extraHeaders: securityHeaders)
-            return
-        }
-
         if let asset = DormCastResources.loadStaticAsset(path: pathOnly) {
             sendBodyResponse(
                 fd: fd,
@@ -889,7 +880,7 @@ public final class HttpWebSocketServer: @unchecked Sendable {
     func permits(remote: String, host: String?, path: String) -> Bool {
         if !isTailnet { return nic.contains(remoteAddress: remote) && isValidHostHeader(host) }
         guard LanInterface.isTailnetIPv4(remote), host == "\(nic.address):\(port)" else { return false }
-        return path == "/" || path == "/index.html" || path == "/stream" || path.hasPrefix("/cover/")
+        return DormCastResources.hasAsset(path) || path == "/signal" || path == "/stream" || path.hasPrefix("/cover/")
     }
 
     private func isValidHostHeader(_ hostHeader: String?) -> Bool {

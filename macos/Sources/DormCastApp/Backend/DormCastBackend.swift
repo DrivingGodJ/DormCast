@@ -97,10 +97,6 @@ public protocol DormCastBackend: AnyObject {
     func fetchReceiverCover(revision: String) async -> Data?
     func sendReceiverControl(action: String, level: Float?, delta: Float?, muted: Bool?, position: Double?) async
 
-    func loadSavedRooms() -> [SavedReceiverRoom]
-    func saveRoom(_ room: SavedReceiverRoom) -> [SavedReceiverRoom]
-    func removeRoom(id: String) -> [SavedReceiverRoom]
-
     func checkForUpdates(currentVersion: String) async throws -> ReleaseUpdateInfo?
     func exportDiagnosticsData(status: BroadcastRuntimeStatus, options: BroadcastOptions) throws -> Data
     func shutdown() async
@@ -124,7 +120,7 @@ public final class SystemDormCastBackend: DormCastBackend {
     private var lastRxCoverData: Data?
 
     public init(
-        currentVersion: String = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.9.4"
+        currentVersion: String = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.9.5"
     ) {
         self.currentVersion = currentVersion
         let np = NowPlayingService()
@@ -442,22 +438,6 @@ public final class SystemDormCastBackend: DormCastBackend {
         position: Double? = nil
     ) async {
         await activeReceiver?.sendControl(action: action, level: level, delta: delta, muted: muted, position: position)
-    }
-
-    // MARK: Saved Receiver Rooms
-
-    public func loadSavedRooms() -> [SavedReceiverRoom] {
-        ReceiverRoomStore.load()
-    }
-
-    public func saveRoom(_ room: SavedReceiverRoom) -> [SavedReceiverRoom] {
-        ReceiverRoomStore.upsert(room)
-        return ReceiverRoomStore.load()
-    }
-
-    public func removeRoom(id: String) -> [SavedReceiverRoom] {
-        ReceiverRoomStore.remove(roomId: id)
-        return ReceiverRoomStore.load()
     }
 
     // MARK: GitHub Release Update Checker

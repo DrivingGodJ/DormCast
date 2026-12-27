@@ -18,6 +18,8 @@ public enum DormCastResources {
         "/manifest.webmanifest": "application/manifest+json"
     ]
 
+    static func hasAsset(_ path: String) -> Bool { assetMimeTypes[path] != nil }
+
     public static func wwwrootURL() -> URL? {
         if let appBundleURL = Bundle.main.resourceURL?.appendingPathComponent("wwwroot", isDirectory: true),
            FileManager.default.fileExists(atPath: appBundleURL.appendingPathComponent("index.html").path) {

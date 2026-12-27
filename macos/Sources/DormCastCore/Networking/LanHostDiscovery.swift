@@ -7,6 +7,11 @@ public final class LanHostDiscovery: LanHostDiscoveryProtocol, @unchecked Sendab
     private let stateLock = NSLock()
     private let dnssdQueue = DispatchQueue(label: "com.dormcast.mdns.discovery", qos: .utility)
 
+    private let tunnel = TailnetDiscovery()
+    private var vpn: [String: (host: DiscoveredLanHost, seen: TimeInterval)] = [:]
+    private var lastLan: [String: TimeInterval] = [:]
+    private var nextBrowse: TimeInterval = 0
+    private var watching = false
     private var _hosts: [String: DiscoveredLanHost] = [:]
     private var _onChanged: (@Sendable ([DiscoveredLanHost]) -> Void)?
     private var _disposed = false
@@ -31,9 +36,13 @@ public final class LanHostDiscovery: LanHostDiscoveryProtocol, @unchecked Sendab
     public var hosts: [DiscoveredLanHost] {
         stateLock.lock()
         defer { stateLock.unlock() }
-        return _hosts.values.sorted {
-            $0.serviceName.localizedCaseInsensitiveCompare($1.serviceName) == .orderedAscending
-        }
+        return Self.merge(lan: Array(_hosts.values), vpn: vpn.values.map(\.host))
+    }
+
+    static func merge(lan: [DiscoveredLanHost], vpn: [DiscoveredLanHost]) -> [DiscoveredLanHost] {
+        var seen = Set<String>()
+        return (lan + vpn).filter { seen.insert($0.serviceName.lowercased()).inserted }
+            .sorted { $0.serviceName.localizedCaseInsensitiveCompare($1.serviceName) == .orderedAscending }
     }
 
     public var onChanged: (@Sendable ([DiscoveredLanHost]) -> Void)? {
@@ -51,36 +60,57 @@ public final class LanHostDiscovery: LanHostDiscoveryProtocol, @unchecked Sendab
 
     public init() {}
 
-    deinit {
-        stop()
+    public func start() {
+        dnssdQueue.async {
+            guard !self.watching else { return }
+            self.watching = true
+            self.tunnel.listen { [weak self] rooms in
+                self?.dnssdQueue.async { [weak self] in self?.tick(rooms) }
+            }
+            self.tick([])
+        }
     }
 
-    public func start() {
-        dnssdQueue.async { [weak self] in
-            self?.startOnQueue()
+    // Bonjour provides continuous change events. Periodic re-browse also
+    // recovers a dropped browse or interface change without blanking the list.
+    private func tick(_ rooms: [DiscoveredLanHost]) {
+        guard watching else { return }
+        let now = ProcessInfo.processInfo.systemUptime
+        let before = hosts
+        stateLock.lock()
+        for host in rooms { vpn[host.serviceName] = (host, now) }
+        vpn = vpn.filter { now - $0.value.seen <= 11 }
+        _hosts = _hosts.filter { now - (lastLan[$0.key] ?? 0) <= 32 }
+        stateLock.unlock()
+        if before != hosts { notifyChanged() }
+        if now >= nextBrowse {
+            nextBrowse = now + 14
+            stopOnQueue()
+            resolvedServices.removeAll()
+            resolvedAddresses.removeAll()
+            startOnQueue()
         }
     }
 
     public func refresh() {
-        dnssdQueue.async { [weak self] in
-            guard let self else { return }
-            self.stopOnQueue()
-            self.stateLock.lock()
-            let disposed = self._disposed
-            self._hosts.removeAll()
-            self.stateLock.unlock()
-            self.resolvedServices.removeAll()
-            self.resolvedAddresses.removeAll()
-            self.notifyChanged()
-            if !disposed {
-                self.startOnQueue()
-            }
+        dnssdQueue.async {
+            self.nextBrowse = 0
+            self.tick([])
         }
     }
 
     public func stop() {
-        dnssdQueue.async { [weak self] in
-            self?.stopOnQueue()
+        // Retain the owner until the unretained Bonjour callbacks are removed.
+        dnssdQueue.async {
+            self.watching = false
+            self.tunnel.stop()
+            self.stopOnQueue()
+            self.stateLock.lock()
+            self._hosts.removeAll()
+            self.vpn.removeAll()
+            self.stateLock.unlock()
+            self.lastLan.removeAll()
+            self.nextBrowse = 0
         }
     }
 
@@ -327,6 +357,7 @@ public final class LanHostDiscovery: LanHostDiscoveryProtocol, @unchecked Sendab
             port: svc.port,
             displayName: svc.displayName
         )
+        lastLan[instanceKey] = ProcessInfo.processInfo.systemUptime
         stateLock.lock()
         let unchanged = (_hosts[instanceKey] == host)
         if !unchanged {

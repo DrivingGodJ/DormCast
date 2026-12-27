@@ -8,55 +8,59 @@ public struct BroadcastView: View {
     let accent: Color
 
     @Namespace private var joinModeNamespace
+    @State private var advanced = false
 
     public var body: some View {
         GeometryReader { geo in
-            let useSingleColumn = geo.size.width < 740
-            let compactCards = geo.size.width < 880
-            let coverSize: CGFloat = compactCards ? 96 : 124
-
+            let stacked = geo.size.width < 748
+            let coverSize: CGFloat = geo.size.width < 880 ? 128 : 148
             ScrollView {
                 VStack(spacing: 16) {
-                    if vm.broadcastModeLocked {
-                        modeLockedBanner
-                    }
-
-                    if !vm.conflictingAudioMixers.isEmpty && (vm.selectedCaptureDevice?.isProcessTap ?? true) {
-                        conflictingMixerBanner
-                    }
-
-                    DormCastGlassContainer(spacing: 16) {
-                        if useSingleColumn {
-                            VStack(spacing: 16) {
-                                heroBroadcastCard
-                                nowPlayingCard(coverSize: coverSize)
-                                volumeAndRouteCard
-                                joinAndQRCard
-                            }
-                            .frame(maxWidth: .infinity)
+                    if vm.broadcastModeLocked { modeLockedBanner }
+                    if vm.hasConflictingAudioMixers { conflictingMixerBanner }
+                    VStack(spacing: 16) {
+                        if stacked {
+                            playerAndControl(coverSize: coverSize)
+                            joinAndQRCard
                         } else {
                             HStack(alignment: .top, spacing: 16) {
-                                VStack(spacing: 16) {
-                                    heroBroadcastCard
-                                    nowPlayingCard(coverSize: coverSize)
-                                    volumeAndRouteCard
-                                }
-                                .frame(maxWidth: .infinity)
-
-                                joinAndQRCard
-                                    .frame(width: min(340, max(280, geo.size.width * 0.34)))
+                                playerAndControl(coverSize: coverSize)
+                                    .frame(maxWidth: .infinity)
+                                joinAndQRCard.frame(width: (geo.size.width - 28) / 2.25)
                             }
                         }
+                        BroadcastSettings(vm: vm)
+                        DisclosureGroup(isExpanded: $advanced) {
+                            VStack(alignment: .leading, spacing: 14) {
+                                AdvancedBroadcastSettings(vm: vm)
+                                Divider()
+                                listenersAndDiagnosticsCard
+                            }
+                            .padding(.top, 14)
+                        } label: {
+                            Text("高级选项").font(.system(size: 15, weight: .semibold))
+                        }
+                        .padding(20)
+                        .dormCastGlassCard(cornerRadius: 14)
                     }
-
-                    listenersAndDiagnosticsCard
+                    .opacity(vm.broadcastModeLocked ? 0.52 : 1)
+                    .disabled(vm.broadcastModeLocked)
                 }
-                .frame(maxWidth: .infinity)
                 .padding(6)
-                .opacity(vm.broadcastModeLocked ? 0.52 : 1.0)
-                .disabled(vm.broadcastModeLocked)
             }
-            .scrollIndicators(.automatic)
+        }
+    }
+
+    private func playerAndControl(coverSize: CGFloat) -> some View {
+        VStack(spacing: 16) {
+            VStack(alignment: .leading, spacing: 12) {
+                nowPlayingCard(coverSize: coverSize)
+                if vm.nowPlaying.positionAvailable && vm.nowPlaying.durationSeconds > 0 { hostTrackProgressRow }
+                volumeAndRouteCard
+            }
+            .padding(20)
+            .dormCastGlassCard(cornerRadius: 14)
+            heroBroadcastCard
         }
     }
 
@@ -69,7 +73,7 @@ public struct BroadcastView: View {
             Text("接收中，广播已禁用")
                 .font(.system(size: 13, weight: .medium))
             Spacer()
-            Button("前往收听") {
+            Button("返回接收") {
                 vm.selectTab(.receive)
             }
             .dormCastGlassButton()
@@ -113,7 +117,7 @@ public struct BroadcastView: View {
                     Circle()
                         .fill(vm.isBroadcasting ? accent : Color.secondary.opacity(0.5))
                         .frame(width: 9, height: 9)
-                    Text(vm.isBroadcasting ? "● 正在广播" : "未广播")
+                    Text(vm.isBroadcasting ? "正在广播" : "未广播")
                         .font(.system(size: 14, weight: .semibold))
                 }
                 .padding(.horizontal, 12)
@@ -140,30 +144,13 @@ public struct BroadcastView: View {
                 metricPill(title: "收听设备", value: "\(vm.connectedCount) 台", icon: "headphones")
                 metricPill(
                     title: "延迟目标",
-                    value: vm.isBroadcasting ? (vm.connectedCount == 0 ? "无延迟（0 设备）" : "\(Int(vm.syncState.targetMs.rounded())) ms") : "—",
+                    value: vm.isBroadcasting ? (vm.connectedCount == 0 ? "—" : "\(Int(vm.syncState.targetMs.rounded())) ms") : "—",
                     icon: "metronome"
-                )
-                metricPill(
-                    title: "本机发声",
-                    value: vm.options.hostPlayback ? "同步发声" : "仅广播 (静音)",
-                    icon: vm.options.hostPlayback ? "speaker.wave.2" : "speaker.slash"
                 )
             }
 
-            HStack(spacing: 10) {
-                Image(systemName: vm.hasAudioCaptureReady ? "waveform" : "exclamationmark.circle")
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(vm.hasAudioCaptureReady ? accent : .orange)
-                Text(vm.captureStatusSummary)
-                    .font(.system(size: 12))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                Spacer()
-                Button("权限指引") {
-                    vm.showPermissionGuide = true
-                }
-                .font(.system(size: 11, weight: .medium))
-                .dormCastGlassButton()
+            if !vm.hasAudioCaptureReady {
+                Button("配置系统音频权限") { vm.showPermissionGuide = true }
             }
 
             Button {
@@ -185,8 +172,8 @@ public struct BroadcastView: View {
             .disabled(!vm.canPressStartStop)
             .dormCastGlassProminentButton(tint: vm.isBroadcasting ? .red : accent)
         }
-        .padding(18)
-        .dormCastGlassCard(cornerRadius: 22, tint: vm.isBroadcasting ? accent : nil)
+        .padding(20)
+        .dormCastGlassCard(cornerRadius: 14)
     }
 
     private func metricPill(title: String, value: String, icon: String) -> some View {
@@ -197,15 +184,12 @@ public struct BroadcastView: View {
                 .lineLimit(1)
                 .minimumScaleFactor(0.8)
             Text(value)
-                .font(.system(size: 16, weight: .semibold, design: .rounded))
+                .font(.system(size: 22, weight: .semibold))
                 .monospacedDigit()
                 .lineLimit(1)
                 .minimumScaleFactor(0.75)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.horizontal, 12)
-        .padding(.vertical, 10)
-        .dormCastGlassCard(cornerRadius: 14, tone: .clear)
     }
 
     // MARK: - 2. Now Playing & Cover Card
@@ -238,15 +222,6 @@ public struct BroadcastView: View {
                         .lineLimit(2)
 
                     Spacer(minLength: 0)
-
-                    if !vm.nowPlaying.source.isEmpty {
-                        Text(prettySourceName(vm.nowPlaying.source))
-                            .font(.system(size: 11, weight: .medium))
-                            .foregroundStyle(.secondary)
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 4)
-                            .dormCastGlassCard(cornerRadius: 999, tone: .clear)
-                    }
                 }
 
                 if !vm.nowPlaying.artist.isEmpty {
@@ -268,10 +243,6 @@ public struct BroadcastView: View {
                         .lineLimit(1)
                 }
 
-                if vm.nowPlaying.positionAvailable && vm.nowPlaying.durationSeconds > 0 {
-                    hostTrackProgressRow
-                }
-
                 ViewThatFits(in: .horizontal) {
                     HStack(spacing: 10) {
                         mediaControlButtons
@@ -289,8 +260,6 @@ public struct BroadcastView: View {
                 .padding(.top, 4)
             }
         }
-        .padding(18)
-        .dormCastGlassCard(cornerRadius: 22)
     }
 
     private var hostTrackProgressRow: some View {
@@ -383,7 +352,7 @@ public struct BroadcastView: View {
     private var volumeAndRouteCard: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 8) {
-                Label("音量与音频路由", systemImage: "speaker.wave.3.fill")
+                Text("音量")
                     .font(.system(size: 14, weight: .semibold))
                 Spacer()
                 if let speaker = vm.speakerVolume {
@@ -427,115 +396,12 @@ public struct BroadcastView: View {
                 .disabled(vm.speakerVolume == nil)
             }
 
-            ViewThatFits(in: .horizontal) {
-                HStack(spacing: 12) {
-                    outputDevicePickerRow
-                    Spacer(minLength: 8)
-                    playbackModeLabel
-                }
-
-                VStack(alignment: .leading, spacing: 8) {
-                    outputDevicePickerRow
-                    playbackModeLabel
-                }
-            }
-
-            if vm.options.hostPlayback {
-                Divider().opacity(0.25)
-
-                VStack(alignment: .leading, spacing: 6) {
-                    HStack(spacing: 8) {
-                        Text("本机同步微调")
-                            .font(.system(size: 12, weight: .medium))
-                            .foregroundStyle(.secondary)
-
-                        Spacer()
-
-                        HStack(spacing: 6) {
-                            Button("-10 ms") {
-                                vm.updateHostHardwareCorrection(vm.options.hostHardwareCorrectionMs - 10)
-                            }
-                            .font(.system(size: 11, design: .monospaced))
-                            .dormCastGlassButton()
-
-                            Button("归零") {
-                                vm.updateHostHardwareCorrection(0)
-                            }
-                            .font(.system(size: 11))
-                            .dormCastGlassButton()
-                            .disabled(vm.options.hostHardwareCorrectionMs == 0)
-
-                            Button("+10 ms") {
-                                vm.updateHostHardwareCorrection(vm.options.hostHardwareCorrectionMs + 10)
-                            }
-                            .font(.system(size: 11, design: .monospaced))
-                            .dormCastGlassButton()
-                        }
-
-                        Text("\(vm.options.hostHardwareCorrectionMs > 0 ? "+" : "")\(vm.options.hostHardwareCorrectionMs) ms")
-                            .font(.system(size: 12, weight: .semibold, design: .monospaced))
-                            .foregroundStyle(accent)
-                            .frame(minWidth: 56, alignment: .trailing)
-                    }
-
-                    Slider(
-                        value: Binding(
-                            get: { Double(min(200, max(-200, vm.options.hostHardwareCorrectionMs))) },
-                            set: { vm.updateHostHardwareCorrection(Int($0.rounded())) }
-                        ),
-                        in: -200...200,
-                        step: 5
-                    )
-                    .tint(accent)
-
-                    Text("Mac 偏快调负值，偏慢调正值（广播中实时生效）")
-                        .font(.system(size: 11))
-                        .foregroundStyle(.secondary)
-                }
-            }
-        }
-        .padding(18)
-        .dormCastGlassCard(cornerRadius: 22)
-    }
-
-    private var outputDevicePickerRow: some View {
-        HStack(spacing: 6) {
-            Text("输出设备")
+            Text(vm.options.hostPlayback ? (vm.selectedOutputDevice?.displayTitle ?? "输出设备未连接") : "本机发声已关闭")
                 .font(.system(size: 12))
                 .foregroundStyle(.secondary)
-            Picker(
-                "输出设备",
-                selection: Binding(
-                    get: { vm.options.outputDeviceId ?? vm.outputDevices.first?.id ?? "" },
-                    set: { vm.selectOutputDevice($0) }
-                )
-            ) {
-                if vm.outputDevices.isEmpty {
-                    Text("输出设备未连接").tag("")
-                } else {
-                    ForEach(vm.outputDevices) { dev in
-                        Text(dev.displayTitle).tag(dev.id)
-                    }
-                }
-            }
-            .labelsHidden()
-            .frame(maxWidth: 220, alignment: .leading)
-            .disabled(!vm.canEditBroadcastConfig || vm.outputDevices.isEmpty)
+                .lineLimit(1)
         }
     }
-
-    private var playbackModeLabel: some View {
-        Label(
-            vm.options.hostPlayback ? "主机同步播放已开启" : "仅向接收端广播（本机不出声）",
-            systemImage: vm.options.hostPlayback ? "checkmark.circle.fill" : "arrow.up.right.circle"
-        )
-        .font(.system(size: 11, weight: .medium))
-        .foregroundStyle(vm.options.hostPlayback ? accent : .secondary)
-        .lineLimit(1)
-        .minimumScaleFactor(0.85)
-    }
-
-    // MARK: - 4. Dual Join Entry & QR Card
 
     private var joinAndQRCard: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -586,7 +452,7 @@ public struct BroadcastView: View {
                     Image(systemName: vm.fixedAddressAvailable ? "bonjour" : "network")
                         .font(.system(size: 11))
                         .foregroundStyle(vm.fixedAddressAvailable ? accent : .secondary)
-                    Text(vm.showingTailnet ? "请用客户端扫码或粘贴完整链接" : (vm.isBroadcasting ? vm.addressStatus : "支持 .local 固定地址与 IPv4 双模式"))
+                    Text(vm.showingTailnet ? "Tailnet · 浏览器或客户端扫码加入" : (vm.isBroadcasting ? vm.addressStatus : "支持固定地址、IPv4 和 Tailnet"))
                         .font(.system(size: 11))
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
@@ -613,24 +479,24 @@ public struct BroadcastView: View {
                         .minimumScaleFactor(0.8)
                         .frame(maxWidth: .infinity)
                 }
-                .disabled(!vm.isBroadcasting || vm.showingTailnet || vm.displayedJoinURL.isEmpty)
+                .disabled(!vm.isBroadcasting || vm.displayedJoinURL.isEmpty)
                 .dormCastGlassButton()
             }
 
             Divider().opacity(0.35)
 
             HStack(spacing: 12) {
-                Link("安卓 APK", destination: URL(string: "https://github.com/DrivingGodJ/DormCast/releases/latest")!)
+                Link("安卓 APK", destination: URL(string: "https://github.com/DrivingGodJ/DormCast/releases/download/v0.9.5/DormCast-Receiver-0.9.5.apk")!)
                 Spacer()
-                Link("Windows EXE", destination: URL(string: "https://github.com/DrivingGodJ/DormCast/releases/latest")!)
+                Link("Windows EXE", destination: URL(string: "https://github.com/DrivingGodJ/DormCast/releases/download/v0.9.5/DormCast-0.9.5-Setup-x64.exe")!)
                 Spacer()
                 Link("全部版本", destination: URL(string: "https://github.com/DrivingGodJ/DormCast/releases/latest")!)
             }
             .font(.system(size: 11, weight: .medium))
             .foregroundStyle(accent)
         }
-        .padding(18)
-        .dormCastGlassCard(cornerRadius: 22)
+        .padding(20)
+        .dormCastGlassCard(cornerRadius: 14)
     }
 
     private var joinModeSegmentedPicker: some View {
@@ -640,10 +506,8 @@ public struct BroadcastView: View {
                              enabled: vm.isBroadcasting && vm.fixedAddressAvailable) { vm.setJoinMode(useIPv4: false) }
                 joinModePill(title: "IPv4", selected: !vm.showingTailnet && vm.useIPv4Join,
                              enabled: vm.isBroadcasting) { vm.setJoinMode(useIPv4: true) }
-                if vm.tailnetJoinURL != nil {
-                    joinModePill(title: "Tailnet", selected: vm.showingTailnet,
-                                 enabled: vm.isBroadcasting) { vm.showTailnetLink() }
-                }
+                joinModePill(title: "Tailnet", selected: vm.showingTailnet,
+                             enabled: vm.isBroadcasting && vm.tailnetJoinURL != nil) { vm.showTailnetLink() }
             }
             .padding(4)
             .dormCastGlassCard(cornerRadius: 999, tone: .clear)
@@ -680,21 +544,7 @@ public struct BroadcastView: View {
     private var listenersAndDiagnosticsCard: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 12) {
-                Button {
-                    withAnimation(.spring(response: 0.32, dampingFraction: 0.85)) {
-                        vm.isDiagnosticsExpanded.toggle()
-                    }
-                } label: {
-                    HStack(spacing: 8) {
-                        Image(systemName: vm.isDiagnosticsExpanded ? "chevron.down" : "chevron.right")
-                            .font(.system(size: 12, weight: .semibold))
-                            .foregroundStyle(.secondary)
-                        Text("收听设备与同步诊断")
-                            .font(.system(size: 15, weight: .semibold))
-                    }
-                }
-                .buttonStyle(.plain)
-
+                Text("设备与同步详情").font(.system(size: 15, weight: .semibold))
                 Text("目标 \(Int(vm.syncState.playoutTargetMs.rounded())) ms · 主机补偿 \(vm.options.hostHardwareCorrectionMs) ms · 参考：\(vm.syncState.referenceDevice)")
                     .font(.system(size: 12))
                     .foregroundStyle(.secondary)
@@ -710,7 +560,7 @@ public struct BroadcastView: View {
                 .dormCastGlassButton()
             }
 
-            if vm.isDiagnosticsExpanded {
+            Group {
                 if vm.clientDetailRows.isEmpty {
                     Text(vm.isBroadcasting ? "当前暂无已连接的接收设备。" : "开始广播后将在此展示每台设备的延迟、抖动与漂移补偿详情。")
                         .font(.system(size: 12))
@@ -725,8 +575,6 @@ public struct BroadcastView: View {
                 }
             }
         }
-        .padding(18)
-        .dormCastGlassCard(cornerRadius: 22)
     }
 
     private func clientDiagnosticCard(client: ClientSnapshot, row: ClientDetailRow) -> some View {

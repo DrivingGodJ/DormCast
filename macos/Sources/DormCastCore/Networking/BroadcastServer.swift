@@ -13,6 +13,8 @@ public final class BroadcastServer: BroadcastServerProtocol, @unchecked Sendable
     private let identity: JoinIdentity
     private let tokenBytes: [UInt8]
     private let tailnetTokenBytes: [UInt8]
+    private let tailnetNotices = TailnetDiscovery()
+    private let artworkKey = JoinIdentity.randomToken()
     private var tailnetInterface: LanInterfaceInfo?
     private var tailnetServer: HttpWebSocketServer?
     private let publisher = StableAddressPublisher()
@@ -30,8 +32,8 @@ public final class BroadcastServer: BroadcastServerProtocol, @unchecked Sendable
     public var addressStatus: String { publisher.status }
     public var fixedAddressAvailable: Bool { publisher.isAvailable }
     public var tailnetJoinURL: String? {
-        guard let nic = lock.withLock({ tailnetInterface }), let token = identity.tailnetToken else { return nil }
-        return "http://\(nic.address):\(options.port)/#join=\(token)"
+        guard let nic = lock.withLock({ tailnetInterface }) else { return nil }
+        return "http://\(nic.address):\(options.port)/"
     }
 
     public var tailnetAvailable: Bool {
@@ -39,8 +41,8 @@ public final class BroadcastServer: BroadcastServerProtocol, @unchecked Sendable
         return LanInterface.discoverTailnet() == nic
     }
 
-    func joinToken(tailnet: Bool) -> String {
-        tailnet ? (identity.tailnetToken ?? "") : identity.token
+    func coverToken(tailnet: Bool) -> String {
+        tailnet ? artworkKey : identity.token
     }
 
     public var baseURL: String {
@@ -131,13 +133,14 @@ public final class BroadcastServer: BroadcastServerProtocol, @unchecked Sendable
     private func makeListener(on nic: LanInterfaceInfo, tailnet: Bool) -> HttpWebSocketServer {
         let context = HttpWebSocketServer.RequestHandlerContext(
             authenticate: { [weak self] token in
-                self?.authenticate(token, tailnet: tailnet) ?? false
+                guard let self else { return false }
+                return (tailnet && token == self.artworkKey) || self.authenticate(token, tailnet: tailnet)
             },
             coverProvider: { [weak self] revision in
                 self?.controller.cover(revision: revision)
             },
             onSignalWebSocket: { [weak self] ws in
-                await self?.runSignalSession(ws)
+                await self?.runSignalSession(ws, nic: nic, tailnet: tailnet)
             },
             onStreamWebSocket: { [weak self] ws in
                 await self?.runStreamSession(ws, tailnet: tailnet)
@@ -183,6 +186,9 @@ public final class BroadcastServer: BroadcastServerProtocol, @unchecked Sendable
             self.stopped = false
         }
 
+        if let tunnel {
+            tailnetNotices.publish(on: tunnel, host: identity.hostName, port: options.port, name: options.name)
+        }
         _ = await publisher.startAndVerify(
             nic: interface,
             identity: identity,
@@ -212,6 +218,7 @@ public final class BroadcastServer: BroadcastServerProtocol, @unchecked Sendable
             return (s, t, servers)
         }
         guard let stopState else { return }
+        tailnetNotices.stop()
         let sessions = stopState.sessions
         let tasks = stopState.tasks
         for server in stopState.servers { server.stop() }
@@ -250,8 +257,8 @@ public final class BroadcastServer: BroadcastServerProtocol, @unchecked Sendable
         }
     }
 
-    private func runSignalSession(_ ws: WebSocketConnection) async {
-        await runSession(ClientSession(socket: ws, server: self), socket: ws)
+    private func runSignalSession(_ ws: WebSocketConnection, nic: LanInterfaceInfo, tailnet: Bool) async {
+        await runSession(ClientSession(socket: ws, server: self, nic: nic, tailnet: tailnet), socket: ws)
     }
 
     private func runStreamSession(_ ws: WebSocketConnection, tailnet: Bool) async {

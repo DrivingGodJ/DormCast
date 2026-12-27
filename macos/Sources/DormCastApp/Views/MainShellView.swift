@@ -3,7 +3,7 @@ import SwiftUI
 public struct MainShellView: View {
     @Environment(\.colorScheme) private var colorScheme
     @ObservedObject var vm: AppViewModel
-    @Namespace private var navNamespace
+    @State private var sidebarCollapsed = false
 
     public init(vm: AppViewModel) {
         self.vm = vm
@@ -14,9 +14,9 @@ public struct MainShellView: View {
         let accent = palette.accentColor(for: colorScheme)
 
         GeometryReader { geo in
-            let compactRail = geo.size.width < 920
+            let compactRail = sidebarCollapsed || geo.size.width < 960
             HStack(spacing: 14) {
-                sidebarRail(palette: palette, accent: accent, width: compactRail ? 168 : 196)
+                sidebarRail(accent: accent, compact: compactRail, canExpand: geo.size.width >= 960)
 
                 VStack(spacing: 12) {
                     tabContent(palette: palette, accent: accent)
@@ -26,7 +26,14 @@ public struct MainShellView: View {
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
-            .padding(.top, 38)
+            .padding(.top, 40)
+            .overlay(alignment: .topLeading) {
+                Text("宿舍之音 · DormCast")
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(.secondary)
+                    .padding(.leading, 86)
+                    .padding(.top, 9)
+            }
             .padding(.horizontal, 14)
             .padding(.bottom, 14)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -54,120 +61,51 @@ public struct MainShellView: View {
         }
     }
 
-    private func sidebarRail(palette: DormCastThemePalette, accent: Color, width: CGFloat) -> some View {
-        VStack(alignment: .leading, spacing: 14) {
-            HStack(spacing: 10) {
-                ZStack {
-                    Circle()
-                        .fill(palette.accentSoft)
-                        .frame(width: 34, height: 34)
-                    Image(systemName: "dot.radiowaves.left.and.right")
-                        .font(.system(size: 16, weight: .semibold))
-                        .foregroundStyle(accent)
-                }
-
-                VStack(alignment: .leading, spacing: 1) {
-                    Text("宿舍之音")
-                        .font(.system(size: 15, weight: .semibold))
-                    Text("DormCast")
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(.secondary)
-                }
+    private func sidebarRail(accent: Color, compact: Bool, canExpand: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Button {
+                withAnimation(.easeInOut(duration: 0.16)) { sidebarCollapsed.toggle() }
+            } label: {
+                Image(systemName: "line.3.horizontal")
+                    .frame(width: 40, height: 36)
+                    .contentShape(Rectangle())
             }
-            .padding(.horizontal, 8)
-            .padding(.top, 4)
+            .buttonStyle(.plain)
+            .disabled(!canExpand)
+            .help(compact ? "展开导航" : "收起导航")
 
-            DormCastGlassContainer(spacing: 8) {
-                VStack(spacing: 6) {
-                    ForEach(DormCastTab.allCases) { tab in
-                        let isSelected = vm.selectedTab == tab
-                        Button {
-                            withAnimation(.spring(response: 0.34, dampingFraction: 0.82)) {
-                                vm.selectTab(tab)
-                            }
-                        } label: {
-                            HStack(spacing: 10) {
-                                Image(systemName: tab.symbol)
-                                    .font(.system(size: 14, weight: .semibold))
-                                    .frame(width: 20)
-                                Text(tab.title)
-                                    .font(.system(size: 14, weight: isSelected ? .semibold : .medium))
-                                Spacer(minLength: 0)
-                                if tab == .broadcast && vm.isBroadcasting {
-                                    Circle()
-                                        .fill(accent)
-                                        .frame(width: 7, height: 7)
-                                } else if tab == .receive && vm.isReceiving {
-                                    Circle()
-                                        .fill(accent)
-                                        .frame(width: 7, height: 7)
-                                }
-                            }
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 10)
-                            .foregroundStyle(isSelected ? Color.primary : Color.secondary)
-                            .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                        }
-                        .buttonStyle(.plain)
-                        .background {
-                            if isSelected {
-                                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                    .fill(palette.accentSoft)
-                                    .overlay {
-                                        RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                            .strokeBorder(palette.accentBorder, lineWidth: 1)
-                                    }
-                                    .dormCastGlassID("activeNavPill", in: navNamespace)
-                                    .dormCastGlassTransitionMatched()
-                            }
+            ForEach(DormCastTab.allCases) { tab in
+                if tab == .settings { Spacer() }
+                let selected = vm.selectedTab == tab
+                Button { vm.selectTab(tab) } label: {
+                    HStack(spacing: 0) {
+                        Image(systemName: tab.symbol)
+                            .frame(width: 40, height: 38)
+                        if !compact {
+                            Text(tab.title).font(.system(size: 14))
+                            Spacer()
                         }
                     }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .contentShape(Rectangle())
+                    .background {
+                        if selected {
+                            RoundedRectangle(cornerRadius: 6).fill(Color.primary.opacity(0.075))
+                        }
+                    }
+                    .overlay(alignment: .leading) {
+                        if selected { Capsule().fill(accent).frame(width: 3, height: 18) }
+                    }
                 }
+                .help(tab.title)
+                .accessibilityLabel(tab.title)
+                .buttonStyle(.plain)
             }
-
-            Spacer()
-
-            liveRailStatusCard(palette: palette, accent: accent)
         }
-        .padding(12)
-        .frame(width: width)
+        .padding(.horizontal, 4)
+        .padding(.vertical, 6)
+        .frame(width: compact ? 48 : 216)
         .frame(maxHeight: .infinity)
-        .dormCastGlassCard(cornerRadius: 24)
-    }
-
-    private func liveRailStatusCard(palette: DormCastThemePalette, accent: Color) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 7) {
-                Circle()
-                    .fill((vm.isBroadcasting || vm.isReceiving) ? accent : Color.secondary.opacity(0.45))
-                    .frame(width: 8, height: 8)
-                Text(vm.isBroadcasting ? "正在广播" : (vm.isReceiving ? "正在收听" : "待机就绪"))
-                    .font(.system(size: 12, weight: .semibold))
-                Spacer()
-                if vm.isBroadcasting {
-                    Text(vm.elapsedText)
-                        .font(.system(size: 11, design: .monospaced))
-                        .foregroundStyle(.secondary)
-                }
-            }
-
-            if vm.isBroadcasting {
-                Text(vm.connectedCount == 0 ? "已连接 0 台 · 低延迟直出" : "已连接 \(vm.connectedCount) 台 · \(Int(vm.syncState.targetMs.rounded())) ms")
-                    .font(.system(size: 11))
-                    .foregroundStyle(.secondary)
-            } else if vm.isReceiving {
-                Text(vm.receiverSnapshot.state)
-                    .font(.system(size: 11))
-                    .foregroundStyle(.secondary)
-            } else {
-                Text("v\(vm.appVersion) · 局域网同步")
-                    .font(.system(size: 11))
-                    .foregroundStyle(.secondary)
-            }
-        }
-        .padding(10)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .dormCastGlassCard(cornerRadius: 14, tone: .clear, tint: (vm.isBroadcasting || vm.isReceiving) ? accent : nil)
     }
 
     @ViewBuilder

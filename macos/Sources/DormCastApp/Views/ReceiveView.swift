@@ -21,12 +21,15 @@ public struct ReceiveView: View {
 
                     activeReceiverSection(
                         useSingleColumn: useSingleColumn,
-                        rightColumnWidth: min(340, max(280, geo.size.width * 0.38))
+                        rightColumnWidth: (geo.size.width - 28) / 2.2
                     )
                     .opacity((vm.isReceiving && !vm.receiveModeLocked) ? 1.0 : 0.55)
                 }
                 .frame(maxWidth: .infinity)
                 .padding(6)
+                .onChange(of: vm.receiveModeLocked) { _, locked in
+                    if !locked { vm.startDiscoveryIfNeeded() }
+                }
             }
             .scrollIndicators(.automatic)
         }
@@ -49,12 +52,12 @@ public struct ReceiveView: View {
         .dormCastGlassCard(cornerRadius: 14, tint: .orange)
     }
 
-    // MARK: - Discovery, Saved Rooms & Manual Join
+    // MARK: - Live discovery and manual join
 
     private var discoveryAndRoomsCard: some View {
         VStack(alignment: .leading, spacing: 14) {
             HStack {
-                Label("局域网广播", systemImage: "bonjour")
+                Label("发现广播", systemImage: "bonjour")
                     .font(.system(size: 16, weight: .semibold))
                 Spacer()
                 if vm.isScanningHosts {
@@ -70,7 +73,7 @@ public struct ReceiveView: View {
             }
 
             if vm.discoveredHosts.isEmpty {
-                Text(vm.isScanningHosts ? "正在扫描局域网广播主机…" : "未发现局域网广播，可刷新或在下方粘贴加入链接")
+                Text("正在自动搜索局域网和 Tailnet 广播…")
                     .font(.system(size: 12))
                     .foregroundStyle(.secondary)
             } else {
@@ -82,7 +85,7 @@ public struct ReceiveView: View {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(host.friendlyName)
                                     .font(.system(size: 14, weight: .semibold))
-                                Text("\(host.ipAddress):\(host.port) · \(host.hostName)")
+                                Text("\(LanInterface.isTailnetIPv4(host.ipAddress) ? "Tailnet" : "局域网") · \(host.ipAddress):\(host.port)")
                                     .font(.system(size: 11, design: .monospaced))
                                     .foregroundStyle(.secondary)
                             }
@@ -98,50 +101,8 @@ public struct ReceiveView: View {
                 }
             }
 
-            if !vm.savedRooms.isEmpty {
-                Divider().opacity(0.3)
-                VStack(alignment: .leading, spacing: 8) {
-                    Text("最近房间")
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(.secondary)
-
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 8) {
-                            ForEach(vm.savedRooms) { room in
-                                HStack(spacing: 8) {
-                                    Button {
-                                        Task { await vm.connectToRoom(room) }
-                                    } label: {
-                                        VStack(alignment: .leading, spacing: 1) {
-                                            Text(room.name)
-                                                .font(.system(size: 12, weight: .semibold))
-                                            Text("\(room.host):\(room.port)")
-                                                .font(.system(size: 10, design: .monospaced))
-                                                .foregroundStyle(.secondary)
-                                        }
-                                    }
-                                    .buttonStyle(.plain)
-
-                                    Button {
-                                        vm.removeSavedRoom(room)
-                                    } label: {
-                                        Image(systemName: "xmark.circle.fill")
-                                            .font(.system(size: 12))
-                                            .foregroundStyle(.secondary)
-                                    }
-                                    .buttonStyle(.plain)
-                                }
-                                .padding(.horizontal, 10)
-                                .padding(.vertical, 7)
-                                .dormCastInteractiveGlass(in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                            }
-                        }
-                    }
-                }
-            }
-
             HStack(spacing: 10) {
-                TextField("输入主机地址或完整加入链接 (http://ip:8080/#join=...)", text: $vm.manualJoinInput)
+                TextField("输入主机地址或链接", text: $vm.manualJoinInput)
                     .textFieldStyle(.roundedBorder)
                     .onSubmit {
                         Task { await vm.connectFromManualInput() }
@@ -154,8 +115,8 @@ public struct ReceiveView: View {
                 .dormCastGlassProminentButton(tint: accent)
             }
         }
-        .padding(18)
-        .dormCastGlassCard(cornerRadius: 22)
+        .padding(20)
+        .dormCastGlassCard(cornerRadius: 14)
     }
 
     // MARK: - Active Receiver Player, Remote Control & Sync Diagnostics
@@ -163,7 +124,7 @@ public struct ReceiveView: View {
     private func activeReceiverSection(useSingleColumn: Bool, rightColumnWidth: CGFloat) -> some View {
         let snap = vm.receiverSnapshot
         let remoteActive = vm.isReceiving && snap.connected && snap.hostControl.enabled
-        let coverSize: CGFloat = useSingleColumn ? 104 : 124
+        let coverSize: CGFloat = useSingleColumn ? 104 : 140
 
         return DormCastGlassContainer(spacing: 16) {
             Group {
@@ -282,7 +243,7 @@ public struct ReceiveView: View {
 
                     VStack(alignment: .leading, spacing: 6) {
                         HStack {
-                            Text("硬件延迟校准")
+                            Text("硬件校准 (ms)")
                                 .font(.system(size: 12))
                                 .foregroundStyle(.secondary)
                             Spacer()
@@ -309,9 +270,9 @@ public struct ReceiveView: View {
                     }
                     .disabled(!vm.isReceiving)
                 }
-                .padding(18)
+                .padding(20)
                 .frame(maxWidth: .infinity)
-                .dormCastGlassCard(cornerRadius: 22)
+                .dormCastGlassCard(cornerRadius: 14)
     }
 
     private func receiverDiagnosticsAndControlColumn(snap: ReceiverSnapshot, remoteActive: Bool) -> some View {
@@ -326,7 +287,7 @@ public struct ReceiveView: View {
 
         return VStack(spacing: 16) {
             VStack(alignment: .leading, spacing: 12) {
-                Label("同步诊断", systemImage: "waveform.path.ecg")
+                Label("同步指标", systemImage: "waveform.path.ecg")
                     .font(.system(size: 15, weight: .semibold))
 
                 LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 10) {
@@ -341,8 +302,8 @@ public struct ReceiveView: View {
                     .foregroundStyle(.secondary)
                     .lineLimit(2)
             }
-            .padding(18)
-            .dormCastGlassCard(cornerRadius: 22)
+            .padding(20)
+            .dormCastGlassCard(cornerRadius: 14)
 
             VStack(alignment: .leading, spacing: 12) {
                 Label("主机控制", systemImage: "music.note.house")
@@ -453,8 +414,8 @@ public struct ReceiveView: View {
                         .foregroundStyle(.secondary)
                 }
             }
-            .padding(18)
-            .dormCastGlassCard(cornerRadius: 22)
+            .padding(20)
+            .dormCastGlassCard(cornerRadius: 14)
         }
     }
 

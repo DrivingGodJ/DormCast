@@ -15,8 +15,8 @@ public enum DormCastTab: String, CaseIterable, Identifiable, Sendable {
     public var title: String {
         switch self {
         case .broadcast: return "广播"
-        case .receive: return "收听"
-        case .settings: return "设置"
+        case .receive: return "接收"
+        case .settings: return "关于"
         }
     }
 
@@ -24,7 +24,7 @@ public enum DormCastTab: String, CaseIterable, Identifiable, Sendable {
         switch self {
         case .broadcast: return "dot.radiowaves.left.and.right"
         case .receive: return "hifispeaker.2"
-        case .settings: return "gearshape"
+        case .settings: return "info.circle"
         }
     }
 }
@@ -103,7 +103,6 @@ public final class AppViewModel: ObservableObject {
     // MARK: - Receive State
     @Published public var discoveredHosts: [DiscoveredLanHost] = []
     @Published public var isScanningHosts: Bool = false
-    @Published public var savedRooms: [SavedReceiverRoom] = []
     @Published public var manualJoinInput: String = ""
     @Published public var isReceiving: Bool = false
     @Published public var receiverSnapshot: ReceiverSnapshot = .idle
@@ -122,7 +121,6 @@ public final class AppViewModel: ObservableObject {
     @Published public var updateStatus: UpdateCheckStatus = .idle
 
     // MARK: - Diagnostics & Appearance
-    @Published public var isDiagnosticsExpanded: Bool = false
     public var currentColorScheme: ColorScheme = .dark
 
     public var onMenuBarStateChanged: (() -> Void)?
@@ -242,7 +240,6 @@ public final class AppViewModel: ObservableObject {
         } else {
             self.silentUpdateCheckEnabled = UserDefaults.standard.bool(forKey: DefaultsKey.silentUpdateCheck)
         }
-        self.savedRooms = self.backend.loadSavedRooms()
     }
 
     // MARK: - Lifecycle
@@ -274,6 +271,10 @@ public final class AppViewModel: ObservableObject {
         selectedTab = tab
         if tab == .receive {
             startDiscoveryIfNeeded()
+        } else {
+            backend.stopDiscovery()
+            discoveredHosts = []
+            isScanningHosts = false
         }
     }
 
@@ -511,7 +512,7 @@ public final class AppViewModel: ObservableObject {
     }
 
     public func openJoinURLInBrowser() {
-        guard !showingTailnet, let url = URL(string: displayedJoinURL), !displayedJoinURL.isEmpty else { return }
+        guard let url = URL(string: displayedJoinURL), !displayedJoinURL.isEmpty else { return }
         NSWorkspace.shared.open(url)
     }
 
@@ -549,7 +550,7 @@ public final class AppViewModel: ObservableObject {
         guard !receiveModeLocked else { return }
         isScanningHosts = true
         backend.startDiscovery { [weak self] hosts in
-            guard let self else { return }
+            guard let self, self.selectedTab == .receive else { return }
             self.discoveredHosts = hosts
             self.isScanningHosts = false
         }
@@ -582,12 +583,7 @@ public final class AppViewModel: ObservableObject {
 
     public func connectToRoom(_ room: SavedReceiverRoom) async {
         guard !receiveModeLocked else { return }
-        if LanInterface.isTailnetIPv4(room.host) && room.token.isEmpty {
-            statusDetail = "请粘贴主机的完整 Tailnet 链接，包含 #join= 后的密钥"
-            return
-        }
         statusDetail = "正在连接 \(room.name)…"
-        savedRooms = backend.saveRoom(room)
         do {
             try await backend.startReceiving(
                 room: room,
@@ -620,10 +616,6 @@ public final class AppViewModel: ObservableObject {
         rxRemoteFeedback = ""
         statusDetail = "已断开接收"
         onMenuBarStateChanged?()
-    }
-
-    public func removeSavedRoom(_ room: SavedReceiverRoom) {
-        savedRooms = backend.removeRoom(id: room.id)
     }
 
     public func toggleReceiverPause() {

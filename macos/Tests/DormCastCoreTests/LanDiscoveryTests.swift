@@ -127,3 +127,19 @@ struct JoinIdentityTests {
         #expect(ReceiverRoomStore.parseJoinUrl("ftp://192.168.1.50/#join=\(tok)") == nil)
     }
 }
+
+@Test("Unicast discovery trusts the tunnel source, filters peers and prefers LAN")
+func tailnetRooms() throws {
+    let notice = Data(#"{"v":"dormcast/1","id":"dormcast-12345678","port":8080,"name":"一起听","ip":"8.8.8.8"}"#.utf8)
+    let host = try #require(TailnetDiscovery.parse(notice, source: "100.70.0.2"))
+    #expect(host.ipAddress == "100.70.0.2" && host.friendlyName == "一起听")
+    #expect(TailnetDiscovery.parse(notice, source: "192.168.1.4") == nil)
+    #expect(TailnetDiscovery.parse(Data(repeating: 1, count: 1201), source: host.ipAddress) == nil)
+    var lan = host
+    lan.ipAddress = "192.168.1.10"
+    #expect(LanHostDiscovery.merge(lan: [lan], vpn: [host]) == [lan])
+    #expect(LanHostDiscovery.merge(lan: [], vpn: [host]) == [host])
+    let status = Data(#"{"Self":{"TailscaleIPs":["100.70.0.1"]},"Peer":{"a":{"Online":true,"TailscaleIPs":["100.70.0.2","8.8.8.8"]},"b":{"Online":false,"TailscaleIPs":["100.70.0.3"]}}}"#.utf8)
+    #expect(TailnetDiscovery.peers(status, local: "100.70.0.1") == ["100.70.0.2"])
+    #expect(TailnetDiscovery.peers(status, local: "100.70.0.9").isEmpty)
+}

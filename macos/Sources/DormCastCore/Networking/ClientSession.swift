@@ -102,6 +102,7 @@ struct TimelineCompensationWire: Encodable {
 }
 
 struct SignalWelcomeWire: Encodable {
+    let coverToken: String
     let type = "welcome"
     let id: String
     let name: String
@@ -233,13 +234,18 @@ public final class ClientSession: ClientSessionProtocol, @unchecked Sendable {
     private var _metricsAt: Double?
     private var _measuredAt: Double?
 
-    public init(socket: WebSocketConnection, server: BroadcastServer) {
+    private let nic: LanInterfaceInfo
+    private let tailnet: Bool
+
+    public init(socket: WebSocketConnection, server: BroadcastServer, nic: LanInterfaceInfo? = nil, tailnet: Bool = false) {
+        self.nic = nic ?? server.interface
+        self.tailnet = tailnet
         self.socket = socket
         self.server = server
     }
 
     private var localPreview: Bool {
-        let isSameMachine = socket.remoteAddress == server.interface.address
+        let isSameMachine = socket.remoteAddress == nic.address
             || LanInterface.isLocalIPv4(socket.remoteAddress)
         guard isSameMachine else { return false }
         let isProcessTap = (server.options.captureDeviceId ?? "").isEmpty
@@ -328,7 +334,7 @@ public final class ClientSession: ClientSessionProtocol, @unchecked Sendable {
             let hello = try SessionWireHelpers.parseJSONObject(helloData)
             let helloType = hello["type"] as? String
             let token = hello["token"] as? String
-            guard helloType == "hello", server.authenticate(token) else {
+            guard helloType == "hello", (tailnet && token == "") || server.authenticate(token, tailnet: tailnet) else {
                 await socket.close(code: 1008, reason: "加入链接无效，请重新扫码")
                 return
             }
@@ -350,6 +356,7 @@ public final class ClientSession: ClientSessionProtocol, @unchecked Sendable {
 
             sendEncodable(
                 SignalWelcomeWire(
+                    coverToken: server.coverToken(tailnet: tailnet),
                     id: id,
                     name: server.options.name,
                     bufferMs: server.options.bufferMs,
@@ -368,7 +375,7 @@ public final class ClientSession: ClientSessionProtocol, @unchecked Sendable {
             )
 
             let peer = ListenerPeer(
-                nic: server.interface,
+                nic: nic,
                 signalAddress: socket.remoteAddress,
                 frameMs: server.options.frameMs,
                 initialDelayMs: initialHoldMs

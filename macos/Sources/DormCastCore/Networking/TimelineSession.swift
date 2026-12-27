@@ -233,7 +233,7 @@ public final class TimelineSession: ClientSessionProtocol, @unchecked Sendable {
             let hello = try SessionWireHelpers.parseJSONObject(helloData)
             let isHello = (hello["type"] as? String) == "hello"
             let token = hello["token"] as? String
-            let tokenValid = (!tailnet && (token ?? "").isEmpty) || server.authenticate(token, tailnet: tailnet)
+            let tokenValid = token == "" || (!tailnet && token == nil) || server.authenticate(token, tailnet: tailnet)
             guard isHello && tokenValid else {
                 await socket.close(code: 1008, reason: "加入链接无效，请重新扫码")
                 return
@@ -249,7 +249,7 @@ public final class TimelineSession: ClientSessionProtocol, @unchecked Sendable {
             let welcome = TimelineWelcomeWire(
                 id: id,
                 name: server.options.name,
-                coverToken: server.joinToken(tailnet: tailnet),
+                coverToken: server.coverToken(tailnet: tailnet),
                 frameMs: server.options.frameMs,
                 sampleRate: BroadcastOptions.defaultSampleRate,
                 channels: BroadcastOptions.defaultChannels,

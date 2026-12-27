@@ -37,6 +37,9 @@ struct TimelineStreamTests {
         #expect(!server.authenticate(identity.token, tailnet: true))
         #expect(!server.authenticate(token))
         #expect(server.authenticate(token, tailnet: true))
+        let cover = server.coverToken(tailnet: true)
+        #expect(cover.count == 64 && cover != token && cover != identity.token)
+        #expect(!server.authenticate(cover, tailnet: true))
         let listener = HttpWebSocketServer(nic: ts, port: 8080, identityHostName: identity.hostName,
             handlers: .init(authenticate: { _ in false }, coverProvider: { _ in nil },
                             onSignalWebSocket: { _ in }, onStreamWebSocket: { _ in }), isTailnet: true)
@@ -44,8 +47,10 @@ struct TimelineStreamTests {
         let peer = "100.92.91.90"
         #expect(listener.permits(remote: peer, host: host, path: "/stream"))
         #expect(listener.permits(remote: peer, host: host, path: "/cover/rev"))
-        #expect(!listener.permits(remote: peer, host: host, path: "/signal"))
-        #expect(!listener.permits(remote: peer, host: host, path: "/app.js"))
+        #expect(listener.permits(remote: peer, host: host, path: "/signal"))
+        #expect(listener.permits(remote: peer, host: host, path: "/app.js"))
+        #expect(!listener.permits(remote: peer, host: host, path: "/signal/bad"))
+        #expect(!listener.permits(remote: peer, host: host, path: "/private"))
         #expect(!listener.permits(remote: "192.168.5.2", host: host, path: "/stream"))
         #expect(!listener.permits(remote: peer, host: "\(identity.hostName):8080", path: "/stream"))
         #expect(!listener.permits(remote: peer, host: "\(ts.address):8081", path: "/stream"))

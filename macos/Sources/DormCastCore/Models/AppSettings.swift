@@ -364,7 +364,7 @@ public struct JoinIdentity: Codable, Equatable, Sendable {
         return identity
     }
 
-    private static func randomToken() -> String {
+    static func randomToken() -> String {
 
         var generator = SystemRandomNumberGenerator()
         return (0..<32).map { _ in
