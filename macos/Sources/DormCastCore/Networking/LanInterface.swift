@@ -138,7 +138,7 @@ public enum LanInterface {
         guard getifaddrs(&first) == 0, let head = first else { return nil }
         defer { freeifaddrs(head) }
 
-        var candidates: [String: String] = [:]
+        var candidates: [(name: String, ip: String)] = []
         var tailscaleInterfaces = Set<String>()
         var cursor: UnsafeMutablePointer<ifaddrs>? = head
         while let item = cursor {
@@ -150,7 +150,7 @@ public enum LanInterface {
             guard name.hasPrefix("utun") || name.hasPrefix("tailscale") else { continue }
             if addr.pointee.sa_family == UInt8(AF_INET),
                let ip = ipv4String(from: addr), isTailnetIPv4(ip) {
-                candidates[name] = ip
+                candidates.append((name, ip))
             } else if addr.pointee.sa_family == UInt8(AF_INET6) {
                 let address = addr.withMemoryRebound(to: sockaddr_in6.self, capacity: 1) { $0.pointee.sin6_addr }
                 if withUnsafeBytes(of: address, { $0.starts(with: [0xfd, 0x7a, 0x11, 0x5c, 0xa1, 0xe0]) }) {
@@ -158,9 +158,9 @@ public enum LanInterface {
                 }
             }
         }
-        let names = candidates.keys.filter { isTailscaleDevice(name: $0, hasTailnetIPv6: tailscaleInterfaces.contains($0)) }
-        guard names.count == 1, let name = names.first, let ip = candidates[name] else { return nil }
-        return LanInterfaceInfo(id: name, name: "Tailscale", address: ip, mask: "255.192.0.0",
+        let matches = candidates.filter { isTailscaleDevice(name: $0.name, hasTailnetIPv6: tailscaleInterfaces.contains($0.name)) }
+        guard matches.count == 1, let match = matches.first else { return nil }
+        return LanInterfaceInfo(id: match.name, name: "Tailscale", address: match.ip, mask: "255.192.0.0",
                                 hasGateway: false, isPhysical: false)
     }
 

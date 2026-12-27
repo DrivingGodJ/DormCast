@@ -114,7 +114,7 @@ public struct SettingsView: View {
                     )
                 )
                 .disabled(!vm.canEditBroadcastConfig)
-                Text("关闭后 Mac 本机不出声，仅向局域网接收端广播。")
+                Text("关闭后 Mac 本机不出声，接收端仍可正常收听。")
                     .font(.system(size: 11))
                     .foregroundStyle(.secondary)
             }
