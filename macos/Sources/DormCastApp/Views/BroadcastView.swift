@@ -9,7 +9,7 @@ public struct BroadcastView: View {
     public var body: some View {
         GeometryReader { geo in
             ScrollView {
-                VStack(alignment: .leading, spacing: 22) {
+                VStack(alignment: .leading, spacing: 18) {
                     if vm.broadcastModeLocked {
                         ContentUnavailableView {
                             Label("正在接收广播", systemImage: "hifispeaker.2")
@@ -48,7 +48,8 @@ public struct BroadcastView: View {
                     }
                 }
                 .frame(maxWidth: 960, alignment: .leading)
-                .padding(26)
+                .padding(.horizontal, 26)
+                .padding(.vertical, 20)
                 .frame(maxWidth: .infinity)
             }
         }

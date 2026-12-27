@@ -10,8 +10,12 @@ import Testing
 @Test("Desktop pages fit standard and compact windows")
 func renderPages() throws {
     guard let directory = ProcessInfo.processInfo.environment["DORMCAST_LAYOUT_OUTPUT"] else { return }
-    NSApplication.shared.setActivationPolicy(.regular)
-    NSApp.activate(ignoringOtherApps: true)
+    let visible = ProcessInfo.processInfo.environment["GITHUB_ACTIONS"] == "true"
+    _ = NSApplication.shared
+    if visible {
+        NSApp.setActivationPolicy(.regular)
+        NSApp.activate()
+    }
     let vm = AppViewModel()
     vm.lanInterfaces = [.init(id: "en0", name: "Wi-Fi", address: "192.168.1.20",
                               mask: "255.255.255.0", hasGateway: true, isPhysical: true)]
@@ -25,7 +29,7 @@ func renderPages() throws {
     let track = NowPlayingInfo(title: "夜航", artist: "宿舍之音", album: "入夜之后",
                                playing: true, durationSeconds: 242, hasSession: true, positionAvailable: true)
     let artwork = NSImage(contentsOfFile: "Resources/wwwroot/icon-512.png")
-    if let artwork { NSApp.applicationIconImage = artwork }
+    if visible, let artwork { NSApp.applicationIconImage = artwork }
     for tab in DormCastTab.allCases {
         vm.selectedTab = tab
         for width in [1200, 960, 780] {
@@ -47,19 +51,30 @@ func renderPages() throws {
                 vm.receiverSnapshot.connected = true
             }
             vm.statusDetail = vm.isBroadcasting ? "广播已开始" : vm.isReceiving ? "已连接" : "就绪"
-            let controller = NSHostingController(rootView: MainShellView(vm: vm, startServices: false))
+            let root = MainShellView(vm: vm, startServices: false)
+            // WindowServer constrains visible windows to the runner's small display.
+            // Keep the wide layout offscreen for an exact width check.
+            let show = visible && CGFloat(width) <= (NSScreen.main?.visibleFrame.width ?? 0)
+            let controller = NSHostingController(rootView: root)
             let window = NSWindow(contentViewController: controller)
-            window.styleMask = [.titled, .resizable, .closable, .miniaturizable, .fullSizeContentView]
-            window.toolbarStyle = .unified
+            window.title = tab.title
             window.appearance = NSAppearance(named: width == 780 ? .darkAqua : .aqua)
-            window.setContentSize(NSSize(width: CGFloat(width), height: 740))
-            window.center()
-            window.makeKeyAndOrderFront(nil)
             let view = controller.view
+            if show {
+                window.styleMask = [.titled, .resizable, .closable, .miniaturizable, .fullSizeContentView]
+                window.toolbarStyle = .unified
+                window.setContentSize(NSSize(width: CGFloat(width), height: min(740, NSScreen.main?.visibleFrame.height ?? 740)))
+                window.center()
+                window.makeKeyAndOrderFront(nil)
+            } else {
+                window.styleMask = .borderless
+                window.setContentSize(NSSize(width: CGFloat(width), height: 840))
+                view.frame = NSRect(x: 0, y: 0, width: CGFloat(width), height: 840)
+            }
             view.layoutSubtreeIfNeeded()
             RunLoop.main.run(until: Date().addingTimeInterval(0.45))
             view.layoutSubtreeIfNeeded()
-            window.displayIfNeeded()
+            if show { window.displayIfNeeded() }
             let bitmap = try #require(view.bitmapImageRepForCachingDisplay(in: view.bounds))
             view.cacheDisplay(in: view.bounds, to: bitmap)
             let png = try #require(bitmap.representation(using: .png, properties: [:]))
@@ -69,7 +84,7 @@ func renderPages() throws {
             try png.write(to: URL(fileURLWithPath: directory).appendingPathComponent(name))
             // CacheDisplay may miss the system compositor's sidebar material.
             // On CI optionally capture just this window, never the entire screen.
-            if ProcessInfo.processInfo.environment["GITHUB_ACTIONS"] == "true", window.windowNumber > 0 {
+            if show, window.windowNumber > 0 {
                 let shot = Process()
                 shot.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
                 shot.arguments = ["-x", "-o", "-l\(window.windowNumber)", directory + "/window-" + name]
