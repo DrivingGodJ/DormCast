@@ -35,6 +35,21 @@ if (args.Contains("--dual-join-check")) { await DualJoinChecks.RunAsync(); retur
 if (args.Contains("--remote-control-check")) { await RemoteControlChecks.RunAsync(); return; }
 if (args.Contains("--cover-theme-check")) { await CoverThemeChecks.RunAsync(); return; }
 if (args.Contains("--timeline-stream-check")) { await TimelineStreamChecks.RunAsync(); return; }
+if (args.Contains("--tailnet-browser-check"))
+{
+    var browserNic = LanInterface.Discover().First();
+    var tunnel = TailnetInterface.Discover() ?? throw new Exception("Connect Tailscale first");
+    await using var host = new BroadcastHost { AnnounceTailnet = false };
+    await host.StartAsync(new BroadcastOptions(Name: "DormCast WebRTC check", Port: 18195, TailnetEnabled: true, RemoteControlEnabled: false), browserNic, null, tunnel);
+    Console.WriteLine($"Ready {host.TailnetJoinUrl}");
+    for (var i = 0; i < 90; i++)
+    {
+        await Task.Delay(1000);
+        if (host.Clients.Any()) Console.WriteLine(JsonSerializer.Serialize(host.Clients));
+        if (File.Exists("test-results/stop-browser-check")) break;
+    }
+    return;
+}
 if (args.Contains("--tailnet-check")) { await TailnetChecks.RunAsync(); return; }
 if (args.Contains("--multi-listener-check")) { await MultiListenerChecks.RunAsync(); return; }
 if (args.Contains("--serve-cover-demo"))

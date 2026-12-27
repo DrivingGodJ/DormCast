@@ -19,6 +19,8 @@ try {
         if ($LASTEXITCODE -ne 0) { throw 'Checks failed.' }
         & node tests/sync-math-checks.cjs
         if ($LASTEXITCODE -ne 0) { throw 'Browser synchronization checks failed.' }
+        & node tests/web-join-checks.cjs
+        if ($LASTEXITCODE -ne 0) { throw 'Web entry checks failed.' }
         & node tests/theme-color-checks.cjs
         if ($LASTEXITCODE -ne 0) { throw 'Browser cover theme checks failed.' }
     }

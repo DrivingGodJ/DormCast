@@ -21,7 +21,7 @@ static class MultiListenerChecks
         var nic = LanInterface.Discover().First();
         await using var host = new BroadcastHost();
         await host.StartAsync(new BroadcastOptions(Port: 18102, RemoteControlEnabled: false), nic);
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
         var ct = timeout.Token;
         var ip = new Uri(host.IpJoinUrl!);
         var alias = new Uri(host.JoinUrl!);
@@ -144,6 +144,14 @@ static class MultiListenerChecks
         }
 
         using var discovery = new LanHostDiscovery();
+        var poll = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var since = Environment.TickCount64;
+        mdns.QueryReceived += (_, e) =>
+        {
+            if (Environment.TickCount64 - since >= 3500 && e.RemoteEndPoint.Address.Equals(nic.Address)
+                && e.Message.Questions.Any(q => q.Name == service && q.Type == DnsType.PTR))
+                poll.TrySetResult();
+        };
         for (var i = 0; i < 3; i++)
         {
             if (i == 0) discovery.Start();
@@ -153,6 +161,11 @@ static class MultiListenerChecks
             for (var attempt = 0; attempt < 20 && !Found(); attempt++) await Task.Delay(20, ct);
             Check(Found(), $"native discovery round {i + 1} resolves the same room");
         }
+        var blinked = false;
+        discovery.Changed += hosts => { if (!hosts.Any(h => h.Port == alias.Port)) blinked = true; };
+        await poll.Task.WaitAsync(TimeSpan.FromSeconds(7), ct);
+        Check(!blinked && discovery.Hosts.Any(h => h.Port == alias.Port),
+            "Visible discovery auto-queries after four seconds without clearing live rooms");
     }
 
     sealed class Listener : IDisposable

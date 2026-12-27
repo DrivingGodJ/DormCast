@@ -9,6 +9,7 @@ namespace DormCast.Networking;
 
 public sealed record DiscoveredLanHost(string ServiceName, string HostName, IPAddress IpAddress, int Port, string? DisplayName = null)
 {
+    public bool IsTailnet => TailnetInterface.IsTailnet(IpAddress);
     public string Authority => $"{HostName}:{Port}";
     public string IpAuthority => $"{IpAddress}:{Port}";
     public string FriendlyName => string.IsNullOrWhiteSpace(DisplayName) ? ServiceName : DisplayName;
@@ -21,19 +22,67 @@ public sealed class LanHostDiscovery : IDisposable
     readonly ConcurrentDictionary<string, (string Target, ushort Port)> _srvs = new(StringComparer.OrdinalIgnoreCase);
     readonly ConcurrentDictionary<string, IPAddress> _addrs = new(StringComparer.OrdinalIgnoreCase);
     readonly ConcurrentDictionary<string, string> _names = new(StringComparer.OrdinalIgnoreCase);
+    readonly ConcurrentDictionary<string, (DiscoveredLanHost Host, long Seen)> _tailnet = new(StringComparer.OrdinalIgnoreCase);
+    readonly ConcurrentDictionary<string, long> _seen = new(StringComparer.OrdinalIgnoreCase);
+    readonly CancellationTokenSource _stop = new();
+    Task? _search;
     readonly object _gate = new();
     MulticastService? _multicast;
     ServiceDiscovery? _discovery;
     bool _disposed;
 
     public event Action<IReadOnlyList<DiscoveredLanHost>>? Changed;
-    public IReadOnlyList<DiscoveredLanHost> Hosts => _hosts.Values.OrderBy(h => h.ServiceName, StringComparer.OrdinalIgnoreCase).ToArray();
+    public IReadOnlyList<DiscoveredLanHost> Hosts => Merge(_hosts.Values, _tailnet.Values.Select(h => h.Host));
+
+    internal static DiscoveredLanHost[] Merge(IEnumerable<DiscoveredLanHost> lan, IEnumerable<DiscoveredLanHost> vpn) =>
+        lan.Concat(vpn).DistinctBy(h => h.ServiceName, StringComparer.OrdinalIgnoreCase)
+            .OrderBy(h => h.ServiceName, StringComparer.OrdinalIgnoreCase).ToArray();
+
+    async Task SearchAsync(CancellationToken ct)
+    {
+        var listening = TailnetDiscovery.ListenAsync(host =>
+        {
+            var changed = !_tailnet.TryGetValue(host.ServiceName, out var previous) || host != previous.Host;
+            _tailnet[host.ServiceName] = (host, Environment.TickCount64);
+            if (changed && !ct.IsCancellationRequested) Changed?.Invoke(Hosts);
+        }, ct);
+        try
+        {
+            using var timer = new PeriodicTimer(TimeSpan.FromSeconds(4));
+            while (await timer.WaitForNextTickAsync(ct))
+            {
+                var now = Environment.TickCount64;
+                bool dirty = false;
+                foreach (var pair in _tailnet)
+                    if (now - pair.Value.Seen > TailnetDiscovery.LifetimeMs) dirty |= _tailnet.TryRemove(pair);
+                foreach (var pair in _seen)
+                    if (now - pair.Value > 16000 && _seen.TryRemove(pair))
+                    {
+                        _srvs.TryRemove(pair.Key, out _);
+                        _names.TryRemove(pair.Key, out _);
+                        dirty |= _hosts.TryRemove(pair.Key, out _);
+                    }
+                if (dirty) Changed?.Invoke(Hosts);
+                lock (_gate)
+                {
+                    if (_disposed) break;
+                    if (_discovery == null) Start();
+                    else try { _discovery.QueryServiceInstances("_http._tcp"); }
+                        catch (Exception ex) { AppLog.Write("mDNS poll", ex); StopInternal(); }
+                }
+            }
+        }
+        catch (OperationCanceledException) { }
+        await listening;
+    }
 
     public void Start()
     {
         lock (_gate)
         {
             if (_disposed || _multicast != null) return;
+            var token = _stop.Token;
+            _search ??= Task.Run(() => SearchAsync(token));
             try
             {
                 // Refresh clears our cache, so even a byte-identical reply is needed again.
@@ -58,6 +107,7 @@ public sealed class LanHostDiscovery : IDisposable
         {
             if (_disposed) return;
             _hosts.Clear();
+            _seen.Clear();
             _srvs.Clear();
             _addrs.Clear();
             _names.Clear();
@@ -103,12 +153,14 @@ public sealed class LanHostDiscovery : IDisposable
                     if (srv.TTL == TimeSpan.Zero)
                     {
                         _srvs.TryRemove(instance, out _);
+                        _seen.TryRemove(instance, out _);
                         _names.TryRemove(instance, out _);
                         dirty |= _hosts.TryRemove(instance, out _);
                     }
                     else
                     {
                         var target = srv.Target.ToString().TrimEnd('.');
+                        _seen[instance] = Environment.TickCount64;
                         _srvs[instance] = (target, srv.Port);
                         dirty |= TryMaterialize(instance);
                         if (!_addrs.ContainsKey(target) && !message.Answers.Concat(message.AdditionalRecords)
@@ -190,6 +242,9 @@ public sealed class LanHostDiscovery : IDisposable
         {
             if (_disposed) return;
             _disposed = true;
+            _stop.Cancel();
+            if (_search != null) _ = _search.ContinueWith(_ => _stop.Dispose(), TaskScheduler.Default);
+            else _stop.Dispose();
             StopInternal();
         }
     }

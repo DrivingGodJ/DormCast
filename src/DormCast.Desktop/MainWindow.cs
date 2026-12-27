@@ -63,7 +63,7 @@ public sealed partial class MainWindow : Window
         _volume = new SpeakerVolumeController(_options.OutputDeviceId);
         _music.Start();
         _tray = new NativeTray(_window, DispatcherQueue, ShowMain, StopAsync, ExitAsync);
-        AppWindow.Closing += (_, e) => { if (!_exiting) { e.Cancel = true; AppWindow.Hide(); } };
+        AppWindow.Closing += (_, e) => { if (!_exiting) { e.Cancel = true; SetDiscoveryVisible(false); AppWindow.Hide(); } };
 
         _nav.SelectionChanged += (_, args) =>
         {
@@ -308,6 +308,7 @@ public sealed partial class MainWindow : Window
         _rxPageContent.Opacity = receiveLocked ? 0.52 : 1.0;
 
         var canDiscover = !receiveLocked;
+        SetDiscoveryVisible(!_exiting && _activePage == "receive" && AppWindow.IsVisible && canDiscover);
         _rxRefreshLanBtn.IsEnabled = canDiscover;
         _rxUrlInput.IsEnabled = canDiscover;
         _rxConnectBtn.IsEnabled = canDiscover;
@@ -618,7 +619,7 @@ public sealed partial class MainWindow : Window
         _detail.Text = "链接已复制";
     }
 
-    void ShowMain() { AppWindow.Show(); Activate(); }
+    void ShowMain() { AppWindow.Show(); Activate(); UpdateModeLockState(); }
 
     async Task ExitAsync()
     {

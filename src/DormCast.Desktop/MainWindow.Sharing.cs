@@ -64,7 +64,7 @@ public sealed partial class MainWindow
     {
         var url = DisplayedJoinUrl;
         _joinTitle.Text = _joinDisplayMode == JoinDisplayMode.Tailnet
-            ? "仅限客户端 · 扫码或粘贴完整链接" : "扫码加入";
+            ? "Tailnet · 浏览器或客户端扫码加入" : "扫码加入";
         _url.Text = url ?? "";
         _qr.Source = null;
         if (url == null) return;

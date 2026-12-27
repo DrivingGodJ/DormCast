@@ -46,7 +46,7 @@ public sealed partial class MainWindow
     readonly TextBlock _speaker = Label("输出设备未连接", 12);
     readonly TextBlock _percent = Label("—", 15);
     readonly TextBlock _virtualStatus = Label("正在检测虚拟声卡…", 13);
-    readonly CheckBox _tailnetEnabled = new() { Content = "启用 Tailnet 跨网接收", IsChecked = false };
+    readonly CheckBox _tailnetEnabled = new() { Content = "启用 Tailnet · 可访问的设备可直接加入", IsChecked = false };
     readonly TextBlock _tailnetStatus = Label("正在检测 Tailscale…", 13);
     readonly StackPanel _clientCards = new() { Spacing = 12 };
     readonly Image _cover = new() { Width = 148, Height = 148, Stretch = Stretch.UniformToFill };
@@ -247,8 +247,8 @@ public sealed partial class MainWindow
         Cell(downloadButtons, _downloadExe, 1);
 
         var downloadLinks = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 12, HorizontalAlignment = HorizontalAlignment.Center };
-        downloadLinks.Children.Add(WebLink("APK 直链", "https://github.com/DrivingGodJ/DormCast/releases/download/v0.9.4/DormCast-Receiver-0.9.3.apk"));
-        downloadLinks.Children.Add(WebLink("EXE 直链", "https://github.com/DrivingGodJ/DormCast/releases/download/v0.9.4/DormCast-0.9.4-Setup-x64.exe"));
+        downloadLinks.Children.Add(WebLink("APK 直链", "https://github.com/DrivingGodJ/DormCast/releases/download/v0.9.5/DormCast-Receiver-0.9.5.apk"));
+        downloadLinks.Children.Add(WebLink("EXE 直链", "https://github.com/DrivingGodJ/DormCast/releases/download/v0.9.5/DormCast-0.9.5-Setup-x64.exe"));
         downloadLinks.Children.Add(WebLink("全部版本", "https://github.com/DrivingGodJ/DormCast/releases/latest"));
 
         var qrCard = Card(Stack(
@@ -320,7 +320,7 @@ public sealed partial class MainWindow
 
     void BuildReceivePage()
     {
-        var lanHeader = RowSplit(SectionTitle("局域网广播"), _rxRefreshLanBtn);
+        var lanHeader = RowSplit(SectionTitle("发现广播"), _rxRefreshLanBtn);
         var manualRow = RowSplit(_rxUrlInput, _rxConnectBtn, 10);
         _rxDiscoveryCard = Card(Stack(lanHeader, _rxLanHint, _rxDiscoveredList, manualRow));
         _rxPageContent.Children.Add(_rxDiscoveryCard);

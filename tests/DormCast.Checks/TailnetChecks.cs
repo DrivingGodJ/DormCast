@@ -5,6 +5,8 @@ using System.Net.Sockets;
 using System.Net.WebSockets;
 using System.Text.Json;
 using Concentus;
+using SIPSorcery.Net;
+using SIPSorceryMedia.Abstractions;
 using DormCast.Audio;
 using DormCast.Hosting;
 using DormCast.Networking;
@@ -16,6 +18,52 @@ static class TailnetChecks
     {
         if (!condition) throw new Exception(message);
         Console.WriteLine("PASS " + message);
+    }
+
+    // A receive-only WebRTC endpoint exercising the same WebSocket offer/answer as the web player.
+    // Decode packets in memory to avoid feeding audio back into local WASAPI.
+    static async Task VerifyWebRtcAsync(ClientWebSocket signal, IPAddress tunnel, CancellationToken ct)
+    {
+        using var peer = new RTCPeerConnection(new RTCConfiguration {
+            iceServers = [], X_BindAddress = tunnel, X_ICEIncludeAllInterfaceAddresses = false, X_UseRtpFeedbackProfile = true
+        });
+        peer.addTrack(new MediaStreamTrack(new AudioFormat(111, "opus", 48000, 2, "stereo=1;sprop-stereo=1"), MediaStreamStatusEnum.RecvOnly));
+        var completed = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var decoder = OpusCodecFactory.CreateDecoder(48000, 2);
+        var pcm = new float[3840];
+        var decoded = 0;
+        peer.OnRtpPacketReceived += (remote, media, packet) =>
+        {
+            if (media != SDPMediaTypesEnum.audio || completed.Task.IsCompleted) return;
+            try
+            {
+                if (!remote.Address.Equals(tunnel)) throw new Exception("WebRTC used another adapter");
+                if (decoder.Decode(packet.Payload, pcm, 1920, false) == 960 && ++decoded >= 25)
+                    completed.TrySetResult(decoded);
+            }
+            catch (Exception ex) { completed.TrySetException(ex); }
+        };
+        while (peer.iceGatheringState != RTCIceGatheringState.complete) await Task.Delay(20, ct);
+        var offer = peer.createOffer(null);
+        await peer.setLocalDescription(offer);
+        await signal.SendAsync(JsonSerializer.SerializeToUtf8Bytes(new { type = "offer", sdp = offer.sdp }), WebSocketMessageType.Text, true, ct);
+        var buffer = new byte[65536];
+        while (true)
+        {
+            var result = await signal.ReceiveAsync(buffer, ct);
+            if (result.MessageType == WebSocketMessageType.Close) throw new Exception($"WebRTC rejected: {result.CloseStatus}");
+            using var reply = JsonDocument.Parse(buffer.AsMemory(0, result.Count));
+            if (reply.RootElement.GetProperty("type").GetString() != "answer") continue;
+            var sdp = reply.RootElement.GetProperty("sdp").GetString()!;
+            var candidates = sdp.Split('\n').Where(l => l.StartsWith("a=candidate:")).ToArray();
+            Check(candidates.Length > 0 && candidates.All(l => l.Contains($" {tunnel} ")), "WebRTC only advertises its bound Tailnet IP");
+            Check(peer.setRemoteDescription(new RTCSessionDescriptionInit { type = RTCSdpType.answer, sdp = sdp }) == SetDescriptionResultEnum.OK,
+                "WebRTC accepts SDP answer");
+            break;
+        }
+        var count = await completed.Task.WaitAsync(TimeSpan.FromSeconds(8), ct);
+        Check(count == 25, "WebRTC decoded 25 live Opus packets via ICE/DTLS-SRTP on the Tailscale interface");
+        peer.Close("done");
     }
 
     public static async Task RunAsync()
@@ -133,8 +181,8 @@ static class TailnetChecks
         Check(Eval(IPAddress.Parse("::ffff:100.85.12.34"), IPAddress.Parse("::ffff:100.64.0.9"), tsIp.ToString(), port, "/stream", sampleTailnet) == BroadcastServer.ListenerAccess.Tailnet, "policy: Tailnet listener unwraps IPv4-mapped local/remote for /stream");
         Check(Eval(tsIp, tsPeer, tsIp.ToString(), port, "/cover/rev1", sampleTailnet) == BroadcastServer.ListenerAccess.Tailnet, "policy: Tailnet listener allows Tailnet /cover");
 
-        // Tailnet listener strictly denies /signal (all casing/subpaths), non-Tailnet remotes, non-Tailscale Host, wrong port, or disabled Tailnet
-        Check(Eval(tsIp, tsPeer, tsIp.ToString(), port, "/signal", sampleTailnet) == BroadcastServer.ListenerAccess.Denied, "policy: Tailnet listener rejects /signal");
+        // Tailnet browser routes must be exact and cannot cross listeners.
+        Check(Eval(tsIp, tsPeer, tsIp.ToString(), port, "/signal", sampleTailnet) == BroadcastServer.ListenerAccess.Tailnet, "policy: Tailnet listener allows /signal");
         Check(Eval(tsIp, tsPeer, tsIp.ToString(), port, "/SIGNAL", sampleTailnet) == BroadcastServer.ListenerAccess.Denied, "policy: Tailnet listener rejects /SIGNAL");
         Check(Eval(tsIp, tsPeer, tsIp.ToString(), port, "/signal/sub", sampleTailnet) == BroadcastServer.ListenerAccess.Denied, "policy: Tailnet listener rejects /signal/*");
         Check(Eval(tsIp, lanPeer, tsIp.ToString(), port, "/stream", sampleTailnet) == BroadcastServer.ListenerAccess.Denied, "policy: Tailnet listener rejects LAN remote IP");
@@ -149,6 +197,18 @@ static class TailnetChecks
         Check(Eval(tsIp, tsPeer, tsIp.ToString(), port, "/stream", null) == BroadcastServer.ListenerAccess.Denied, "policy: disabled Tailnet rejects requests targeting Tailscale local IP");
         Check(Eval(IPAddress.Loopback, tsPeer, tsIp.ToString(), port, "/", sampleTailnet) == BroadcastServer.ListenerAccess.Denied, "policy: unmatched localIp is denied");
         Check(Eval(null, tsPeer, tsIp.ToString(), port, "/", sampleTailnet) == BroadcastServer.ListenerAccess.Denied, "policy: null localIp is denied");
+
+        var notice = JsonSerializer.SerializeToUtf8Bytes(new { v = "dormcast/1", id = "dormcast-12345678", port = 8080, name = "一起听", ip = "8.8.8.8" });
+        var vpn = TailnetDiscovery.Parse(notice, tsPeer)!;
+        Check(vpn.IsTailnet && vpn.IpAddress.Equals(tsPeer) && vpn.FriendlyName == "一起听", "Discovery pins the UDP source");
+        Check(TailnetDiscovery.Parse(notice, lanPeer) == null && TailnetDiscovery.Parse(new byte[1201], tsPeer) == null &&
+            TailnetDiscovery.Parse("{}"u8, tsPeer) == null, "Discovery rejects LAN, oversized and malformed notices");
+        var local = vpn with { IpAddress = lanPeer };
+        Check(LanHostDiscovery.Merge([local], [vpn]).Single() == local && LanHostDiscovery.Merge([], [vpn]).Single() == vpn,
+            "LAN takes precedence and falls back to the same live Tailnet room");
+        const string fixture = """{"Self":{"TailscaleIPs":["100.70.0.1"]},"Peer":{"a":{"Online":true,"TailscaleIPs":["100.70.0.2","8.8.8.8"]},"b":{"Online":false,"TailscaleIPs":["100.70.0.3"]}}}""";
+        Check(TailnetDiscovery.Peers(fixture, IPAddress.Parse("100.70.0.1")).Single().ToString() == "100.70.0.2" &&
+              TailnetDiscovery.Peers(fixture, lanPeer).Length == 0, "Only locally visible online Tailnet peers on matching interface");
 
         // 8. Live dual-listener integration tests
         var lan = LanInterface.Discover().FirstOrDefault();
@@ -182,6 +242,26 @@ static class TailnetChecks
         Check(tailnet.IsAvailable() && TailnetInterface.IsTailnet(tailnet.Address),
             $"discovered live Tailscale interface {tailnet}");
 
+        if (File.Exists(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "Tailscale", "tailscale.exe")))
+        {
+            var visible = await TailnetDiscovery.OnlineAsync(tailnet.Address, CancellationToken.None);
+            Check(visible.All(ip => TailnetInterface.IsTailnet(ip) && !ip.Equals(tailnet.Address)),
+                $"Tailscale CLI listed {visible.Length} remote online IPv4 peers (no packets sent)");
+        }
+        using (var search = new LanHostDiscovery())
+        {
+            search.Start();
+            using var sender = new UdpClient(new IPEndPoint(tailnet.Address, 0));
+            for (var i = 0; i < 15 && !search.Hosts.Any(h => h.IsTailnet); i++)
+            {
+                await sender.SendAsync(notice, new IPEndPoint(tailnet.Address, TailnetDiscovery.Port));
+                await Task.Delay(200);
+            }
+            Check(search.Hosts.Any(h => h.IsTailnet && h.FriendlyName == "一起听"), "Live UDP notice on Tailscale IPv4");
+            await Task.Delay(TailnetDiscovery.LifetimeMs + 5000);
+            Check(!search.Hosts.Any(h => h.IsTailnet && h.FriendlyName == "一起听"), "Unrefreshed Tailnet notice expires automatically");
+        }
+
         // 8g. With TailnetEnabled = false (default), Tailscale IP is NOT bound
         const int offPort = 18088;
         await using (var lanOnlyHost = new BroadcastHost())
@@ -206,13 +286,14 @@ static class TailnetChecks
         const int dualPort = 18089;
         var coverBytes = new byte[] { 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x42, 0x24 };
         var mockCtrl = new MockTailnetControl("rev-tailnet-1", coverBytes);
-        await using var host = new BroadcastHost();
+        await using var host = new BroadcastHost { AnnounceTailnet = false };
         await host.StartAsync(new BroadcastOptions(Name: "Tailnet 测试房", Port: dualPort, TailnetEnabled: true), lan, mockCtrl, tailnet);
 
         var lanUri = new Uri(host.IpJoinUrl!);
         var mdnsHost = new Uri(host.JoinUrl!).Host;
         var tsUri = new Uri(host.TailnetJoinUrl!);
-        var token = tsUri.Fragment[6..];
+        var token = JoinIdentity.Persistent.TailnetToken!;
+        Check(tsUri.Fragment.Length == 0, "Tailnet links carry no long-lived secret");
         var lanToken = lanUri.Fragment[6..];
         Check(lanToken.Length == 64 && lanToken != token, "LAN and Tailnet credentials are distinct");
 
@@ -238,10 +319,10 @@ static class TailnetChecks
         // 8a. Both LAN / and Tailnet / return HTTP 200
         Check((await http.GetAsync($"http://{lan.Address}:{dualPort}/", deadline.Token)).StatusCode == HttpStatusCode.OK,
             "live LAN listener serves / with HTTP 200");
-        Check((await http.GetStringAsync($"http://{tailnet.Address}:{dualPort}/", deadline.Token)).Contains("客户端"),
-            "live Tailnet listener serves native-client instructions with HTTP 200");
-        Check((await http.GetAsync($"http://{tailnet.Address}:{dualPort}/style.css", deadline.Token)).StatusCode == HttpStatusCode.Forbidden,
-            "live Tailnet listener blocks browser assets");
+        Check((await http.GetStringAsync($"http://{tailnet.Address}:{dualPort}/", deadline.Token)).Contains("/app.js"),
+            "live Tailnet listener serves browser player with HTTP 200");
+        Check((await http.GetAsync($"http://{tailnet.Address}:{dualPort}/style.css", deadline.Token)).StatusCode == HttpStatusCode.OK,
+            "live Tailnet listener serves browser assets");
         using (var paddedPort = new HttpRequestMessage(HttpMethod.Get, $"http://{tailnet.Address}:{dualPort}/"))
         {
             paddedPort.Headers.Host = $"{tailnet.Address}:0{dualPort}";
@@ -257,7 +338,7 @@ static class TailnetChecks
                 "live LAN listener rejects Tailscale Host header with 403");
         }
 
-        // 8c. Tailnet listener rejects LAN Host, .local mDNS Host, arbitrary Host, and /signal HTTP + WebSocket (403)
+        // 8c. Tailnet listener rejects LAN Host, .local mDNS Host, arbitrary Host, and cross-origin WebSocket
         using (var tsLanHost = new HttpRequestMessage(HttpMethod.Get, $"http://{tailnet.Address}:{dualPort}/"))
         {
             tsLanHost.Headers.Host = $"{lan.Address}:{dualPort}";
@@ -276,13 +357,29 @@ static class TailnetChecks
             Check((await http.SendAsync(tsEvilHost, deadline.Token)).StatusCode == HttpStatusCode.Forbidden,
                 "live Tailnet listener rejects arbitrary Host header with 403");
         }
-        Check((await http.GetAsync($"http://{tailnet.Address}:{dualPort}/signal", deadline.Token)).StatusCode == HttpStatusCode.Forbidden,
-            "live Tailnet listener rejects non-WebSocket HTTP GET /signal with 403");
+        Check((await http.GetAsync($"http://{tailnet.Address}:{dualPort}/signal", deadline.Token)).StatusCode == HttpStatusCode.BadRequest,
+            "live Tailnet listener rejects non-WebSocket /signal");
+        string artworkKey;
+        using (var browser = new ClientWebSocket())
+        {
+            browser.Options.Proxy = null;
+            browser.Options.SetRequestHeader("Origin", $"http://{tailnet.Address}:{dualPort}");
+            await browser.ConnectAsync(new Uri($"ws://{tailnet.Address}:{dualPort}/signal"), deadline.Token);
+            await browser.SendAsync("""{"type":"hello","token":"","name":"web"}"""u8.ToArray(), WebSocketMessageType.Text, true, deadline.Token);
+            var bytes = new byte[65536];
+            var welcome = await browser.ReceiveAsync(bytes, deadline.Token);
+            using var doc = JsonDocument.Parse(bytes.AsMemory(0, welcome.Count));
+            artworkKey = doc.RootElement.GetProperty("coverToken").GetString()!;
+            Check(doc.RootElement.GetProperty("type").GetString() == "welcome" && artworkKey.Length == 64 && artworkKey != token && artworkKey != lanToken,
+                "Browser enters with no key and gets a broadcast-only cover credential");
+            await VerifyWebRtcAsync(browser, tailnet.Address, deadline.Token);
+            await browser.CloseOutputAsync(WebSocketCloseStatus.NormalClosure, "done", deadline.Token);
+        }
         using (var wsSignal = new ClientWebSocket())
         {
             wsSignal.Options.Proxy = null;
             wsSignal.Options.CollectHttpResponseDetails = true;
-            wsSignal.Options.SetRequestHeader("Origin", $"http://{tailnet.Address}:{dualPort}");
+            wsSignal.Options.SetRequestHeader("Origin", "http://evil.example");
             try
             {
                 await wsSignal.ConnectAsync(new Uri($"ws://{tailnet.Address}:{dualPort}/signal"), deadline.Token);
@@ -291,7 +388,7 @@ static class TailnetChecks
             catch (WebSocketException)
             {
                 Check(wsSignal.HttpStatusCode == HttpStatusCode.Forbidden,
-                    $"live Tailnet listener rejects WebSocket /signal with 403 (status={(int)wsSignal.HttpStatusCode})");
+                    $"live Tailnet listener rejects cross-origin WebSocket /signal with 403 (status={(int)wsSignal.HttpStatusCode})");
             }
         }
         using (var wsBadOrigin = new ClientWebSocket())
@@ -311,7 +408,7 @@ static class TailnetChecks
             }
         }
 
-        // 8d. Tailnet /stream rejects empty, missing, and wrong 64-hex token with 1008 PolicyViolation
+        // 8d. Tailnet /stream rejects missing and wrong 64-hex token with 1008 PolicyViolation
         async Task AssertTailnetRejectedAsync(object helloPayload, string label)
         {
             using var ws = new ClientWebSocket();
@@ -327,8 +424,8 @@ static class TailnetChecks
 
         await AssertTailnetRejectedAsync(new { type = "hello", token = lanToken, name = "局域网令牌" },
             "LAN credential");
-        await AssertTailnetRejectedAsync(new { type = "hello", token = "", name = "空令牌" },
-            "live Tailnet /stream rejects empty token with 1008 PolicyViolation");
+        await AssertTailnetRejectedAsync(new { type = "hello", token = artworkKey, name = "封面令牌" },
+            "live Tailnet /stream rejects artwork token as join credential");
         await AssertTailnetRejectedAsync(new { type = "hello", name = "缺失令牌" },
             "live Tailnet /stream rejects missing token with 1008 PolicyViolation");
         await AssertTailnetRejectedAsync(new { type = "hello", token = new string('0', 64), name = "错误令牌" },
@@ -376,7 +473,7 @@ static class TailnetChecks
                 {
                     Check(doc.RootElement.GetProperty("protocol").GetString() == "timeline-v1",
                         "Tailnet /stream completes welcome handshake");
-                    Check(doc.RootElement.GetProperty("coverToken").GetString() == token, "Tailnet welcome uses Tailnet cover credential");
+                    Check(doc.RootElement.GetProperty("coverToken").GetString() == artworkKey, "Tailnet welcome uses ephemeral artwork credential");
                     gotWelcome = true;
                 }
             }
@@ -438,7 +535,7 @@ static class TailnetChecks
         }
         using (var coverOk = new HttpRequestMessage(HttpMethod.Get, $"http://{tailnet.Address}:{dualPort}/cover/rev-tailnet-1"))
         {
-            coverOk.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
+            coverOk.Headers.Authorization = new AuthenticationHeaderValue("Bearer", artworkKey);
             using var resp = await http.SendAsync(coverOk, deadline.Token);
             var body = await resp.Content.ReadAsByteArrayAsync(deadline.Token);
             Check(resp.StatusCode == HttpStatusCode.OK && body.SequenceEqual(coverBytes),

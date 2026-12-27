@@ -1,4 +1,4 @@
-﻿param([string]$Version = '0.9.4')
+﻿param([string]$Version = '0.9.5')
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Net.Http
 $workspace = (Resolve-Path -LiteralPath '.').Path

@@ -1,27 +1,16 @@
 'use strict';
 (() => {
   const el = id => document.getElementById(id);
-  const tokenStorageKey = `DormCast.joinToken.${location.host}`;
-  function readCookie(name) {
-    const prefix = `${name}=`;
-    for (const part of document.cookie.split(';')) {
-      const trimmed = part.trim();
-      if (trimmed.startsWith(prefix)) return decodeURIComponent(trimmed.slice(prefix.length));
-    }
-    return '';
-  }
-  function saveToken(value) {
-    if (!value) return;
-    try { localStorage.setItem(tokenStorageKey, value); } catch {}
-    try { document.cookie = `DormCastJoin=${encodeURIComponent(value)}; path=/; max-age=31536000; samesite=strict`; } catch {}
-  }
-  function clearSavedToken() {
-    try { localStorage.removeItem(tokenStorageKey); } catch {}
-    try { document.cookie = 'DormCastJoin=; path=/; max-age=0; samesite=strict'; } catch {}
-  }
+  // A room is scoped to this open page. Remove credentials left by older builds.
+  try { localStorage.removeItem('DormCast.joinToken.' + location.host); } catch {}
+  try { document.cookie = 'DormCastJoin=; path=/; max-age=0; samesite=strict'; } catch {}
+  const tailnet = /^100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.\d+\.\d+$/.test(location.hostname);
   let token = new URLSearchParams(location.hash.slice(1)).get('join') || '';
-  if (!token) { try { token = localStorage.getItem(tokenStorageKey) || ''; } catch {} }
-  if (!token) token = readCookie('DormCastJoin');
+  let coverToken = '';
+  if (tailnet) {
+    el('networkLabel').textContent = 'Tailnet';
+    el('networkHint').textContent = '通过 Tailscale 连接';
+  }
   const clientName = window.DormCastAndroid ? 'Android 安卓客户端' : /iPhone|iPad/.test(navigator.userAgent) ? 'iPhone / iPad' : /Android/.test(navigator.userAgent) ? 'Android 浏览器' : /Macintosh/.test(navigator.userAgent) ? 'Mac 浏览器' : '电脑浏览器';
   const { SourceClock, sourceLatency, delayPlan, evaluateSyncGate } = window.DormCastSync;
   let ws, pc, audioContext, source, gain, fallback, stream, silentSink, delayNode, mediaOutput, mediaDestination;
@@ -610,9 +599,9 @@
     switch (message.type) {
       case 'welcome': {
         wsReady = true;
-        saveToken(token);
+        coverToken = message.coverToken || token;
         el('title').textContent = message.name; document.title = `${message.name} · 一起听`;
-        void media.update(message.nowPlaying, token, message.name);
+        void media.update(message.nowPlaying, coverToken, message.name);
         applyHostState(message.nowPlaying, message.hostControl);
         targetMs = message.bufferMs; syncEnabled = message.syncEnabled !== false; commonTargetMs = message.syncTargetMs || 250; playoutTargetMs = commonTargetMs; resetSyncLock(); timelineStartMs = message.timelineStartMs ?? 40;
         serverCompensation = message.serverCompensation === true;
@@ -622,7 +611,7 @@
           el('syncStatus').textContent = '主机预览模式';
         }
         const bitrate = Number.isFinite(message.bitrate) ? message.bitrate : 256000;
-        el('tech').textContent = `Opus ${Math.round(bitrate / 1000)}kbps · 48kHz · 立体声 · ${message.frameMs}ms 帧 · 局域网直连`;
+        el('tech').textContent = `Opus ${Math.round(bitrate / 1000)}kbps · 48kHz · 立体声 · ${message.frameMs}ms 帧 · ${tailnet ? "Tailnet" : "局域网直连"}`;
         const peer = new RTCPeerConnection({ iceServers: [], bundlePolicy: 'max-bundle' }); pc = peer;
         const transceiver = peer.addTransceiver('audio', { direction: 'recvonly' });
         const opus = RTCRtpReceiver.getCapabilities?.('audio')?.codecs?.filter(c => c.mimeType.toLowerCase() === 'audio/opus');
@@ -674,18 +663,18 @@
           hostCompensationReady = message.compensation.ready === true;
         }
         if (message.sync) { commonTargetMs = message.sync.targetMs; playoutTargetMs = message.sync.playoutTargetMs ?? commonTargetMs; desiredTargetMs = message.sync.desiredMs; syncDirection = message.sync.direction; referenceDevice = message.sync.referenceDevice; el('groupTarget').textContent = `${Math.round(commonTargetMs)} ms`; }
-        void media.update(message.nowPlaying, token);
+        void media.update(message.nowPlaying, coverToken);
         applyHostState(message.nowPlaying, message.hostControl);
         if (!localMonitorOnly) syncTick();
         if (message.audio?.error) status('主机音频异常', '请主机重新开启广播');
         else if (message.audio?.capture?.includes('重试')) status('等待主机音频', '主机输出设备恢复中…');
         break;
       case 'host-state':
-        if (message.nowPlaying) void media.update(message.nowPlaying, token);
+        if (message.nowPlaying) void media.update(message.nowPlaying, coverToken);
         applyHostState(message.nowPlaying, message.hostControl);
         break;
       case 'control-result':
-        if (message.nowPlaying) void media.update(message.nowPlaying, token);
+        if (message.nowPlaying) void media.update(message.nowPlaying, coverToken);
         applyHostState(message.nowPlaying, message.hostControl, message.action === 'seek');
         if (message.message) showRemoteFeedback(message.message, !message.ok);
         break;
@@ -699,13 +688,13 @@
     if (ended) return;
     const currentGeneration = ++generation;
     await cleanup();
-    if (!token.match(/^[a-f0-9]{64}$/i)) {
+    if ((!tailnet || token) && !token.match(/^[a-f0-9]{64}$/i)) {
       status('需要加入链接', '请扫码或输入主机加入链接'); el('listen').disabled = true; return;
     }
     if (!window.RTCPeerConnection) {
       status('浏览器不支持', '当前浏览器不支持 WebRTC'); el('listen').disabled = true; return;
     }
-    status('正在连接', '连接局域网主机…');
+    status('正在连接', '连接广播主机…');
     el('listen').disabled = false; el('listen').textContent = '开始收听 ↗';
     const socket = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/signal`); ws = socket;
     let chain = Promise.resolve();
@@ -714,7 +703,6 @@
     socket.onclose = e => {
       if (currentGeneration !== generation) return;
       if (e.code === 1008) {
-        clearSavedToken();
         ended = true; void cleanup(); status('链接已失效', '请重新扫描主机二维码'); el('listen').disabled = true;
       } else reconnect('连接中断，正在重连…');
     };

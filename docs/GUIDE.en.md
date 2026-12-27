@@ -4,13 +4,15 @@
 
 ## Installation
 
-**Windows 10 22H2 or Windows 11 x64** — Install `DormCast-0.9.4-Setup-x64.exe` for the current user. The installer is unsigned. Listening alone requires no virtual driver. The bundled official VB-CABLE setup runs only at your request. Interactive uninstall defaults to keeping it. Select **卸载驱动** and confirm **Remove Driver** in the official utility only if other apps no longer need it. Silent uninstall and updates keep the driver.
+**Windows 10 22H2 or Windows 11 x64** — Install `DormCast-0.9.5-Setup-x64.exe` for the current user. The installer is unsigned. Listening alone requires no virtual driver. The bundled official VB-CABLE setup runs only at your request. Interactive uninstall defaults to keeping it. Select **卸载驱动** and confirm **Remove Driver** in the official utility only if other apps no longer need it. Silent uninstall and updates keep the driver.
 
 **macOS 14+ on Apple Silicon** — Open the DMG and drag DormCast into Applications. The build is ad-hoc signed and has no Apple notarization. Allow system audio capture when prompted. The process tap requires macOS 14.2 or later.
 
-### Windows audio setup
+**Android** Install `DormCast-Receiver-0.9.5.apk`. Its signing certificate differs from the previous APK. If installation conflicts, note your hardware correction and remove the previous receiver before installing. Uninstalling clears local preferences.
 
-The left side uses a native collapsible Windows 11 navigation rail with three pages: **Broadcast**, **Receive**, and **About**. Windows and Android native clients use the native timeline sync engine for tighter sync and stronger background stability; iOS continues using the browser WebRTC receiver. Broadcast and Receive are mutually exclusive—broadcasting locks the Receive page, and receiving locks the Broadcast page.
+### Desktop layout and Windows audio setup
+
+Windows and Mac use the same **Broadcast**, **Receive** and **About** pages. The broadcast player and on/off button sit to the left of the QR code, with Settings and Advanced Options below. Mac users can open the permissions guide in Advanced Options and check for updates in About. A device can broadcast or receive at any given time.
 
 Synchronized host playback requires a virtual cable to separate the original signal from the delayed physical output. The installer has a dedicated preparation page, and the app also displays steps if no virtual endpoint is detected:
 
@@ -24,7 +26,7 @@ The official package is distributed unchanged. Skip this step if VB-CABLE is alr
 
 On the **Broadcast** page, everyday settings stay concise with three options: **Broadcast name**, **Output device** (physical speakers/headphones), and **Allow receiver control**. All other controls (capture device, host computer sound, host hardware latency correction, LAN adapter, port, opt-in Tailnet receiving, virtual cable management, device/sync details, and diagnostics export) live inside the collapsible **Advanced Options** expander (collapsed by default). Audio is locked to high-quality 20ms / 256kbps stereo Opus. When capturing a virtual render cable like VB-CABLE, Windows default output is temporarily routed to the virtual cable during broadcast and delayed to your physical speaker when host sound is ON, restoring defaults on stop or recovery. When capturing a Windows input endpoint such as Logitech MIXLINE, DormCast captures it directly without altering Windows default playback devices.
 
-On the **Receive** page, Windows and Android native receivers discover broadcasts automatically via mDNS with the host's friendly room name and join directly with one click—no QR/token verification or saved-room list needed. Manual `host:port` / `http://host:port` entry and QR scanning are also supported. Browser clients (including iOS) scan the QR code or open the full link; the main button controls local listening while the Host Remote Control panel manages play/pause, track navigation, mute, and host volume. Closing the window hides it to the tray; left-click restores it and the context menu stops or exits.
+Open **Receive** on Windows or Mac, or the Android home screen. The list refreshes while visible. Select **Join** to enter a room without a key. LAN uses mDNS and cross-network discovery uses Tailnet. If both announce the same host and port, the list prefers LAN. Existing connections stay on their original path. You can also enter `host:port` or a full link. The apps keep no host history and the web player no longer stores credentials in cookies or local storage. Use the complete `#join=` URL in a LAN browser.
 
 In virtual-cable host playback mode, the Windows default endpoint volume, physical speaker volume and app slider are linked in both directions. Network amplitude follows the shared Windows volume percentage, avoiding excessive attenuation from the dB curve of a particular PC speaker. At 100% it keeps the original amplitude, and mute produces zero. Background listeners follow without JavaScript control messages. A separate unscaled local packet avoids applying the master attenuation twice on the host. Mute is linked too. There is no website volume slider; phone hardware volume remains independent, and this does not equalize acoustic loudness across different speakers. Remote volume changes follow the current playback delay. Direct physical-loopback mode retains normal capture behavior.
 
@@ -40,13 +42,15 @@ The LAN listener requires the selected private IPv4 address and same-subnet sour
 
 ## Tailscale
 
-1. Connect both devices to the same tailnet and allow the host TCP port in your Tailscale policy and firewall. The host still needs a private LAN IPv4 address.
-2. Before starting, turn on **启用 Tailnet 跨网接收** in Advanced Options on Windows, or Settings → Network and port on Mac. It is off by default. On Mac, an anonymous `utun` tunnel must have both Tailscale IPv4 and the [Tailscale IPv6 prefix](https://tailscale.com/docs/concepts/ipv6) on the same interface. Refresh after connecting.
-3. Start broadcasting and choose **Tailnet** in the sharing panel. Scan with the Android receiver or paste the full link including `#join=` into the Windows, Mac or Android app. Share only with trusted peers. If receiver controls are enabled, joined clients can also control playback. Browser WebRTC and discovery remain LAN-only.
+1. Connect both devices to the same tailnet. The host still needs a private LAN IPv4 address. On Mac a `utun` interface needs both a Tailscale IPv4 address and the [Tailscale IPv6 prefix](https://tailscale.com/docs/concepts/ipv6).
+2. Before starting a broadcast on Windows or Mac, refresh the adapters under **Broadcast → Advanced Options** and enable **Tailnet**. This is off by default. **Any device with access to the broadcast port over Tailscale can join.** Limit access to trusted peers in your Tailscale policy. Turn off receiver controls to prevent changes to playback and volume.
+3. Select a live room in the Windows, Mac or Android app. For a browser, choose **Tailnet** on the host and open the link or scan the QR code, for example `http://100.90.80.70:8080/`. Tap Listen if autoplay is blocked. Switching QR codes keeps both endpoints active.
 
-The extra listener binds only the Tailscale IPv4 on the same port. It requires a `100.64.0.0/10` source, an exact IP and port in Host, and a separate credential for the native stream and cover. Selecting another QR code leaves all active listeners connected. Losing a bound network stops the broadcast. Reconnect or turn off Tailnet and restart. DormCast sets up no public mapping or relay. Routing and latency depend on Tailscale.
+**If a room is missing**, check that the host can run [Tailscale CLI](https://tailscale.com/docs/reference/tailscale-cli?tab=macos) `tailscale status --json` and that the receiver accepts UDP 41642 from the host. The host reads online peers visible to the local daemon about every 15 seconds and announces the room name, ID and port every 3 seconds without a join key. The app listens while discovery is visible and expires stale rooms. Inbound restrictions, sleep, access rules and firewalls can interrupt discovery. You can enter the Tailscale IP and port directly.
 
-For LAN issues, check the Windows Private profile, the app's TCP port, WebRTC UDP, autoplay and router client isolation. Administrators can run the bundled `firewall.ps1` to allow the program on Private/LocalSubnet. `-AllowTailnet` additionally restricts TCP to the detected Tailscale interface and IP, selected port and `100.64.0.0/10` sources across profiles. Rerun after an IP change. `-Remove` removes this installation's rules. DormCast does not add rules automatically.
+**If a room appears but will not connect**, allow the receiver to reach the host TCP port (8080 by default). Browser WebRTC also needs dynamic UDP ports on the host. Native timeline playback works over TCP when UDP is restricted. The extra listener binds to the Tailscale IPv4 address and verifies the `100.64.0.0/10` source, Host and port. Browser signaling requires a matching origin. Older full Tailnet links remain valid. Tailscale determines routing and latency. DormCast creates no public port mapping.
+
+Windows administrators can run `.\firewall.ps1 -AllowTailnet` in the installation folder. This adds LAN Private/LocalSubnet rules plus inbound TCP and UDP limited to DormCast, the detected Tailscale adapter and address, and `100.64.0.0/10` sources. Pass `-Port NUMBER` for a custom port. Check both endpoints and rerun after an address change. Use `-Remove` to remove this installation’s rules. The app never changes firewall rules automatically. For LAN problems check Wi-Fi, UDP 5353, the Private profile and router isolation.
 
 ## Synchronization and background playback
 
@@ -60,7 +64,7 @@ Phones default to a media-element background output with MediaSession support. S
 
 Updates are classified as **Important** or **Normal** via the `importance` field in `update.json` or release-body markers (`[重要更新]`, `【重要更新】`, `<!-- dormcast-importance:important -->`). Silent startup checks show a notification and auto-open the update dialog for **Important** updates, while **Normal** updates surface quietly via a tray notification and an **Update now** button on the **About** page without interrupting active sessions. You can also check manually on the **About** page at any time.
 
-Update checks anonymously read the latest stable GitHub Release in `DrivingGodJ/DormCast`; audio always stays on the LAN. Downloads verify the x64 installer's declared size and SHA-256 digest, removing incomplete files on failure or cancellation. A Windows helper waits for DormCast to exit, re-verifies the file, and launches the installer while preserving settings and identity. Build manifests support `./scripts/build.ps1 -Importance important`.
+Update checks anonymously read the latest stable GitHub Release in `DrivingGodJ/DormCast`. Audio is never sent to the updater. Downloads verify the x64 installer's declared size and SHA-256 digest, removing incomplete files on failure or cancellation. A Windows helper waits for DormCast to exit, re-verifies the file, and launches the installer while preserving settings and identity. Build manifests support `./scripts/build.ps1 -Importance important`.
 
 ## Development and publishing
 

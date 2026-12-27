@@ -14,6 +14,7 @@ public sealed class ListenerPeer : IAsyncDisposable
 {
     readonly RTCPeerConnection _pc;
     readonly LanInterface _nic;
+    readonly IPAddress? _tailnetPeer;
     readonly Channel<EncodedFrame> _frames;
     readonly Task _sender;
     readonly CancellationTokenSource _stop = new();
@@ -30,19 +31,20 @@ public sealed class ListenerPeer : IAsyncDisposable
     public double PlannedSendDelayMs => _compensation.DesiredMs;
     public void SetCompensation(double milliseconds) => _compensation.SetDesired(milliseconds);
 
-    public ListenerPeer(LanInterface nic, IPAddress signalAddress, int frameMs, double initialDelayMs = 0)
+    public ListenerPeer(LanInterface nic, IPAddress signalAddress, int frameMs, double initialDelayMs = 0, IPAddress? tailnetAddress = null)
     {
         _nic = nic;
+        _tailnetPeer = tailnetAddress == null ? null : signalAddress;
         if (initialDelayMs > 0) _compensation.SetDesired(initialDelayMs);
         _frames = Channel.CreateBounded<EncodedFrame>(new BoundedChannelOptions(2100 / frameMs + 2)
         { FullMode = BoundedChannelFullMode.DropOldest, SingleReader = true, SingleWriter = true }, _ => Interlocked.Increment(ref _dropped));
         _pc = new RTCPeerConnection(new RTCConfiguration
         {
-            iceServers = [], X_BindAddress = nic.Address,
+            iceServers = [], X_BindAddress = tailnetAddress ?? nic.Address,
             X_ICEIncludeAllInterfaceAddresses = false, X_UseRtpFeedbackProfile = true
         });
-        // On this same-subnet-only service, the authenticated WebSocket source is the routable
-        // LAN address for obfuscated browser host candidates. ICE still verifies the UDP port.
+        // Resolve obfuscated browser candidates only to the signaling peer on this listener.
+        // ICE still verifies the UDP port.
         _pc.GetRtpChannel().MdnsGetAddresses = _ => Task.FromResult(new[] { signalAddress });
         var format = new AudioFormat(111, "opus", 48000, 2,
             $"minptime={frameMs};stereo=1;sprop-stereo=1;useinbandfec=1;maxaveragebitrate={AudioEngine.BitrateBps}");
@@ -80,7 +82,7 @@ public sealed class ListenerPeer : IAsyncDisposable
         if (candidate.Length > 2048) throw new ArgumentException("ICE candidate too large");
         var parsed = RTCIceCandidate.Parse(candidate);
         if (parsed.protocol != RTCIceProtocol.udp) return;
-        if (IPAddress.TryParse(parsed.address, out var ip)) { if (!_nic.Contains(ip)) return; }
+        if (IPAddress.TryParse(parsed.address, out var ip)) { if (_tailnetPeer != null ? !_tailnetPeer.Equals(ip) : !_nic.Contains(ip)) return; }
         else if (!parsed.address.EndsWith(".local", StringComparison.OrdinalIgnoreCase)) return;
         _pc.addIceCandidate(new RTCIceCandidateInit { candidate = candidate, sdpMid = mid, sdpMLineIndex = index });
     }

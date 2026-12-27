@@ -32,7 +32,7 @@
 
 > **Why DormCast?** One night our dorm wanted to listen to music together—setting up speakers was a hassle, and wearing separate headphones felt isolating. So we built DormCast to broadcast live Windows system audio across the local network, turning everyone's phones, tablets, and laptops into one synchronized speaker through an ordinary browser.
 
-**Listen in a browser on your LAN without an account. Native clients can also join over [Tailscale](docs/GUIDE.en.md#tailscale) when enabled.**
+**Listen in a browser on your LAN. Enable [Tailnet](docs/GUIDE.en.md#tailscale) to share the web player across networks. Windows, Mac and Android receivers discover live rooms and join with one tap.**
 
 ---
 
@@ -107,7 +107,7 @@
 - **Persistent Identity**: Each host derives a stable `.local` hostname and random 256-bit join key, backed up in both `%LOCALAPPDATA%/DormCast/join-identity.json` and `HKCU/Software/DrivingGodJ/DormCast/Identity`. Normal reinstallation or clearing app data preserves the link; reinstalling Windows, changing users, or removing both records generates a new join link.
 - **IPv4 Fallback**: Networks or devices that do not support `.local` mDNS resolution can switch the host display to **IPv4 Compatibility** without disconnecting existing listeners.
 - **LAN by default.** The server binds the selected private IPv4 address and checks the source subnet. Browser audio uses DTLS-SRTP without external STUN/TURN.
-- **Optional Tailnet.** Windows and Mac hosts can also serve native clients over Tailscale. Enable the extra listener and share its full link with trusted devices. The browser and local discovery stay on the LAN. See the [setup guide](docs/GUIDE.en.md#tailscale).
+- **Optional Tailnet access.** Enable Tailnet in Broadcast → Advanced Options on Windows or Mac. Any device that can reach the broadcast port over Tailscale can listen. Restrict access in your Tailscale policy and turn off receiver controls when needed. The room list prefers LAN when both paths are available. [Setup guide](docs/GUIDE.en.md#tailscale)
 
 </details>
 

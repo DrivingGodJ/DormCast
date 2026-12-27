@@ -32,7 +32,7 @@
 
 > **项目的由来**：那天寝室想一起听歌，但搬音响太麻烦、各戴耳机又太孤单——干脆把 Windows 正在播放的系统声音实时广播到同一局域网，让手机、平板、电脑打开浏览器，连成一台同步音响。
 
-**局域网内打开浏览器即可收听，无需注册账号。需要跨网时，可为原生客户端开启 [Tailscale 接收](docs/GUIDE.zh-CN.md#tailscale)。**
+**同一局域网内打开浏览器就能收听。开启 [Tailnet](docs/GUIDE.zh-CN.md#tailscale) 后，异地设备也能扫码收听，Windows、Mac 和安卓客户端可自动发现房间，点「加入」即可。**
 
 ---
 
@@ -107,7 +107,7 @@
 - **持久身份与备份**：固定链接包含每台主机的稳定 `.local` 主机名与随机 256-bit 加入密钥，同时备份于 `%LOCALAPPDATA%/DormCast/join-identity.json` 与当前用户注册表 `HKCU/Software/DrivingGodJ/DormCast/Identity`。普通重装或清理应用数据后均可自动恢复；重装 Windows、切换用户或主动删除两份记录会生成新的加入链接。
 - **兼容性兜底**：部分路由器或机型不支持 `.local` mDNS 解析，直接在主机端切换 **「IPv4 兼容」** 展示数字 IP 与二维码即可，不影响已连接听众。
 - **默认使用局域网。** 只绑定所选私网 IPv4，校验同子网来源。浏览器音频使用 DTLS-SRTP，无需外部 STUN/TURN。
-- **可选跨网收听。** Windows 和 Mac 主机可另行开启 Tailscale 入口，向可信设备分享专属链接。跨网请用原生客户端，浏览器与自动发现仍限局域网。[查看设置步骤](docs/GUIDE.zh-CN.md#tailscale)
+- **可选跨网收听。** 在 Windows 或 Mac 的「广播 → 高级选项」开启 Tailnet。能访问广播端口的设备可直接收听。请用 Tailscale 策略限定访问范围，并按需关闭「允许接收端控制」。同一房间优先显示局域网地址。[查看设置步骤](docs/GUIDE.zh-CN.md#tailscale)
 
 </details>
 

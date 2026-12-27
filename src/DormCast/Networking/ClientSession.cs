@@ -10,7 +10,7 @@ using DormCast.Transport;
 
 namespace DormCast.Networking;
 
-public sealed class ClientSession(WebSocket socket, BroadcastServer server, IPAddress signalAddress) : IClientSession
+public sealed class ClientSession(WebSocket socket, BroadcastServer server, IPAddress signalAddress, bool isTailnet = false) : IClientSession
 {
     sealed record ClockPong(double ClientMs, double ReceivedMs);
     readonly Channel<object> _outgoing = Channel.CreateBounded<object>(new BoundedChannelOptions(32)
@@ -25,9 +25,9 @@ public sealed class ClientSession(WebSocket socket, BroadcastServer server, IPAd
     double? _metricsAt, _measuredAt;
     public string Id { get; } = Guid.NewGuid().ToString("N")[..8];
     public string Name { get; private set; } = "浏览器";
-    bool LocalPreview => server.Options.HostPlayback && signalAddress.Equals(server.Interface.Address);
+    bool LocalPreview => server.Options.HostPlayback && signalAddress.Equals(isTailnet ? server.Tailnet?.Address : server.Interface.Address);
     public bool Connected => _peer?.Connected == true && !LocalPreview;
-    public object Snapshot() => new { id = Id, name = Name, state = LocalPreview ? "主机网页预览" : _peer?.State ?? "authenticating", localPreview = LocalPreview, background = _background, sendDelayMs = _peer?.SendDelayMs ?? 0, plannedSendDelayMs = _peer?.PlannedSendDelayMs ?? 0, baselineMs = _baseLatency, metricsAgeMs = _metricsAt is { } m ? (double?)Math.Max(0, server.NowMs - m) : null, measurementAgeMs = _measuredAt is { } t ? (double?)Math.Max(0, server.NowMs - t) : null, metrics = _metrics, sentFrames = _peer?.SentFrames ?? 0, droppedFrames = _peer?.DroppedFrames ?? 0 };
+    public object Snapshot() => new { id = Id, name = Name, transport = isTailnet ? "tailnet" : "lan", state = LocalPreview ? "主机网页预览" : _peer?.State ?? "authenticating", localPreview = LocalPreview, background = _background, sendDelayMs = _peer?.SendDelayMs ?? 0, plannedSendDelayMs = _peer?.PlannedSendDelayMs ?? 0, baselineMs = _baseLatency, metricsAgeMs = _metricsAt is { } m ? (double?)Math.Max(0, server.NowMs - m) : null, measurementAgeMs = _measuredAt is { } t ? (double?)Math.Max(0, server.NowMs - t) : null, metrics = _metrics, sentFrames = _peer?.SentFrames ?? 0, droppedFrames = _peer?.DroppedFrames ?? 0 };
     void Send(object value) { if (!_outgoing.Writer.TryWrite(value)) { try { _stop.Cancel(); } catch (ObjectDisposedException) { } } }
     public void PushHostState()
     {
@@ -51,7 +51,8 @@ public sealed class ClientSession(WebSocket socket, BroadcastServer server, IPAd
             using var authTimeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
             authTimeout.CancelAfter(TimeSpan.FromSeconds(5));
             var hello = await ReadAsync(authTimeout.Token).ConfigureAwait(false);
-            if (hello.GetProperty("type").GetString() != "hello" || !server.Authenticate(hello.GetProperty("token").GetString()))
+            var token = hello.TryGetProperty("token", out var field) && field.ValueKind == JsonValueKind.String ? field.GetString() : null;
+            if (hello.GetProperty("type").GetString() != "hello" || !((isTailnet && token == "") || server.Authenticate(token, isTailnet)))
             {
                 await socket.CloseAsync(WebSocketCloseStatus.PolicyViolation, "加入链接无效，请重新扫码", authTimeout.Token).ConfigureAwait(false);
                 return;
@@ -59,10 +60,10 @@ public sealed class ClientSession(WebSocket socket, BroadcastServer server, IPAd
             Name = hello.TryGetProperty("name", out var name) ? new string((name.GetString() ?? "浏览器").Where(c => !char.IsControl(c)).Take(80).ToArray()) : "浏览器";
             var initialSync = server.Synchronization.GetState(server.NowMs);
             var initialHoldMs = server.Options.SyncEnabled ? Math.Clamp(initialSync.PlayoutTargetMs - 110, 0, 1800) : 0;
-            Send(new { type = "welcome", id = Id, name = server.Options.Name, bufferMs = server.Options.BufferMs, frameMs = server.Options.FrameMs, bitrate = AudioEngine.BitrateBps, sampleRate = 48000, serverMs = server.NowMs, syncEnabled = server.Options.SyncEnabled, serverCompensation = true, syncTargetMs = initialSync.TargetMs, timelineStartMs = AudioEngine.TimelineStartMs, localMonitorOnly = LocalPreview, nowPlaying = server.NowPlaying, hostControl = server.HostControl });
+            Send(new { type = "welcome", id = Id, coverToken = server.CoverToken(isTailnet), name = server.Options.Name, bufferMs = server.Options.BufferMs, frameMs = server.Options.FrameMs, bitrate = AudioEngine.BitrateBps, sampleRate = 48000, serverMs = server.NowMs, syncEnabled = server.Options.SyncEnabled, serverCompensation = true, syncTargetMs = initialSync.TargetMs, timelineStartMs = AudioEngine.TimelineStartMs, localMonitorOnly = LocalPreview, nowPlaying = server.NowPlaying, hostControl = server.HostControl });
             _authenticated = true;
             writer = WriteLoopAsync(ct);
-            _peer = new ListenerPeer(server.Interface, signalAddress, server.Options.FrameMs, initialHoldMs) { Signal = Send };
+            _peer = new ListenerPeer(server.Interface, signalAddress, server.Options.FrameMs, initialHoldMs, isTailnet ? server.Tailnet!.Address : null) { Signal = Send };
             heartbeat = HeartbeatAsync(ct);
             using var negotiate = CancellationTokenSource.CreateLinkedTokenSource(ct);
             negotiate.CancelAfter(TimeSpan.FromSeconds(12));

@@ -50,12 +50,17 @@ public sealed class BroadcastServer(BroadcastOptions options, LanInterface nic, 
     public HostControlState HostControl => _control.ControlState;
     public string AddressStatus => _address.Status;
     public bool FixedAddressAvailable => _address.IsAvailable;
-    internal string JoinToken(bool isTailnet) => isTailnet ? _identity.TailnetToken! : _identity.Token;
+    // Discovery never carries a reusable join key. This capability is only valid
+    // for artwork, on this listener, for the lifetime of this broadcast.
+    readonly byte[] _artworkKey = RandomNumberGenerator.GetBytes(32);
+    internal string CoverToken(bool isTailnet) => isTailnet ? Convert.ToHexStringLower(_artworkKey) : _identity.Token;
+    internal bool AnnounceTailnet { get; init; } = true;
+    Task? _publisher;
     public string BaseUrl => $"http://{nic.Address}:{options.Port}";
     public string JoinUrl => $"http://{_identity.HostName}:{options.Port}/#join={_identity.Token}";
     public string IpJoinUrl => $"{BaseUrl}/#join={_identity.Token}";
     public string? TailnetBaseUrl => _tailnet == null ? null : $"http://{_tailnet.Address}:{options.Port}";
-    public string? TailnetJoinUrl => _tailnet == null ? null : $"{TailnetBaseUrl}/#join={_identity.TailnetToken}";
+    public string? TailnetJoinUrl => _tailnet == null ? null : $"{TailnetBaseUrl}/";
 
     static TailnetInterface? ValidateTailnet(TailnetInterface? value, bool enabled)
     {
@@ -103,7 +108,7 @@ public sealed class BroadcastServer(BroadcastOptions options, LanInterface nic, 
             {
                 if (!TailnetInterface.IsTailnet(remote)) return ListenerAccess.Denied;
                 if (!host.Equals(tailnetIp.ToString(), StringComparison.Ordinal)) return ListenerAccess.Denied;
-                return path is "/" or "/index.html" or "/stream" || path?.StartsWith("/cover/", StringComparison.Ordinal) == true
+                return path is "/signal" or "/stream" || Asset(path).file != "" || path?.StartsWith("/cover/", StringComparison.Ordinal) == true
                     ? ListenerAccess.Tailnet : ListenerAccess.Denied;
             }
         }
@@ -120,7 +125,10 @@ public sealed class BroadcastServer(BroadcastOptions options, LanInterface nic, 
     }
     public bool Authenticate(string? value, bool isTailnet = false)
     {
-        var expected = isTailnet ? _tailnetToken : _token;
+        return Matches(value, isTailnet ? _tailnetToken : _token);
+    }
+    static bool Matches(string? value, byte[]? expected)
+    {
         if (expected == null || value?.Length != 64) return false;
         try { return CryptographicOperations.FixedTimeEquals(Convert.FromHexString(value), expected); } catch (FormatException) { return false; }
     }
@@ -144,6 +152,8 @@ public sealed class BroadcastServer(BroadcastOptions options, LanInterface nic, 
         _app.Run(HandleAsync);
         await _app.StartAsync(_stop.Token).ConfigureAwait(false);
         await _address.StartAndVerifyAsync(nic, _identity, options.Port, options.Name, _stop.Token).ConfigureAwait(false);
+        if (_tailnet != null && AnnounceTailnet)
+            _publisher = Task.Run(() => TailnetDiscovery.PublishAsync(_tailnet, _identity.HostName, options.Port, options.Name, _stop.Token));
         _control.StateChanged += OnHostStateChanged;
         _control.Start();
         audio.FrameReady += FanOut;
@@ -169,7 +179,7 @@ public sealed class BroadcastServer(BroadcastOptions options, LanInterface nic, 
         context.Response.Headers["X-Content-Type-Options"] = "nosniff";
         context.Response.Headers["Referrer-Policy"] = "no-referrer";
         context.Response.Headers["Content-Security-Policy"] = $"default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self' ws://{context.Request.Host}; media-src 'self' blob:; img-src 'self' data: blob:; frame-ancestors 'none'; base-uri 'none'";
-        if (access == ListenerAccess.Lan && context.Request.Path == "/signal" && context.WebSockets.IsWebSocketRequest)
+        if (context.Request.Path == "/signal" && context.WebSockets.IsWebSocketRequest)
         {
             if (_stop.IsCancellationRequested) { context.Response.StatusCode = 503; return; }
             if (context.Request.Headers.Origin != $"http://{context.Request.Host}") { context.Response.StatusCode = 403; return; }
@@ -177,7 +187,7 @@ public sealed class BroadcastServer(BroadcastOptions options, LanInterface nic, 
             try
             {
                 var socket = await context.WebSockets.AcceptWebSocketAsync().ConfigureAwait(false);
-                var session = new ClientSession(socket, this, context.Connection.RemoteIpAddress!);
+                var session = new ClientSession(socket, this, context.Connection.RemoteIpAddress!, isTailnet);
                 _clients[session.Id] = session;
                 var task = session.RunAsync(_stop.Token); _tasks[session.Id] = task;
                 try { await task.ConfigureAwait(false); }
@@ -208,38 +218,34 @@ public sealed class BroadcastServer(BroadcastOptions options, LanInterface nic, 
         if (context.Request.Path.StartsWithSegments("/cover", out var coverPath))
         {
             var authorization = context.Request.Headers.Authorization.ToString();
-            if (!authorization.StartsWith("Bearer ", StringComparison.Ordinal) || !Authenticate(authorization[7..], isTailnet)) { context.Response.StatusCode = 401; return; }
+            if (!authorization.StartsWith("Bearer ", StringComparison.Ordinal) || !(Authenticate(authorization[7..], isTailnet) || (isTailnet && Matches(authorization[7..], _artworkKey)))) { context.Response.StatusCode = 401; return; }
             var cover = _control.Cover(coverPath.Value?.Trim('/') ?? "");
             if (cover == null) { context.Response.StatusCode = 404; return; }
             context.Response.ContentType = cover.ContentType; await context.Response.Body.WriteAsync(cover.Bytes, context.RequestAborted).ConfigureAwait(false); return;
         }
-        if (isTailnet)
-        {
-            if (context.Request.Path == "/stream") { context.Response.StatusCode = 400; return; }
-            context.Response.ContentType = "text/plain; charset=utf-8";
-            await context.Response.WriteAsync("请用宿舍之音客户端扫码或粘贴完整链接。浏览器收听请使用局域网地址。", context.RequestAborted).ConfigureAwait(false);
-            return;
-        }
-        var (file, mime) = context.Request.Path.Value switch
-        {
-            "/" or "/index.html" => ("index.html", "text/html; charset=utf-8"),
-            "/app.js" => ("app.js", "text/javascript; charset=utf-8"),
-            "/sync.js" => ("sync.js", "text/javascript; charset=utf-8"),
-            "/theme.js" => ("theme.js", "text/javascript; charset=utf-8"),
-            "/media.js" => ("media.js", "text/javascript; charset=utf-8"),
-            "/style.css" => ("style.css", "text/css; charset=utf-8"),
-            "/apple-touch-icon.png" => ("apple-touch-icon.png", "image/png"),
-            "/favicon.png" => ("favicon.png", "image/png"),
-            "/icon-192.png" => ("icon-192.png", "image/png"),
-            "/icon-512.png" => ("icon-512.png", "image/png"),
-            "/manifest.webmanifest" => ("manifest.webmanifest", "application/manifest+json"),
-            _ => ("", "")
-        };
+        if (context.Request.Path == "/stream" || context.Request.Path == "/signal") { context.Response.StatusCode = 400; return; }
+        var (file, mime) = Asset(context.Request.Path.Value);
         if (file == "") { context.Response.StatusCode = 404; return; }
         await using var resource = Assembly.GetExecutingAssembly().GetManifestResourceStream($"DormCast.wwwroot.{file}")!;
         context.Response.ContentType = mime;
         await resource.CopyToAsync(context.Response.Body, context.RequestAborted).ConfigureAwait(false);
     }
+    static (string file, string mime) Asset(string? path) => path switch
+    {
+        "/" or "/index.html" => ("index.html", "text/html; charset=utf-8"),
+        "/app.js" => ("app.js", "text/javascript; charset=utf-8"),
+        "/sync.js" => ("sync.js", "text/javascript; charset=utf-8"),
+        "/theme.js" => ("theme.js", "text/javascript; charset=utf-8"),
+        "/media.js" => ("media.js", "text/javascript; charset=utf-8"),
+        "/style.css" => ("style.css", "text/css; charset=utf-8"),
+        "/apple-touch-icon.png" => ("apple-touch-icon.png", "image/png"),
+        "/favicon.png" => ("favicon.png", "image/png"),
+        "/icon-192.png" => ("icon-192.png", "image/png"),
+        "/icon-512.png" => ("icon-512.png", "image/png"),
+        "/manifest.webmanifest" => ("manifest.webmanifest", "application/manifest+json"),
+        _ => ("", "")
+    };
+
     public async ValueTask DisposeAsync()
     {
         audio.FrameReady -= FanOut;
@@ -251,6 +257,7 @@ public sealed class BroadcastServer(BroadcastOptions options, LanInterface nic, 
         var remaining = Task.WhenAll(_tasks.Values);
         if (await Task.WhenAny(remaining, Task.Delay(800)).ConfigureAwait(false) != remaining) _stop.Cancel();
         _stop.Cancel();
+        if (_publisher != null) await _publisher.ConfigureAwait(false);
         try { await remaining.WaitAsync(TimeSpan.FromSeconds(5)).ConfigureAwait(false); } catch (Exception ex) { AppLog.Write("Session cleanup", ex); }
         if (_app != null)
         {

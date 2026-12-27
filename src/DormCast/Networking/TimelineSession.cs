@@ -104,7 +104,7 @@ public sealed class TimelineSession(WebSocket socket, BroadcastServer server, bo
             var hello = await ReadAsync(authTimeout.Token).ConfigureAwait(false);
             var isHello = hello.TryGetProperty("type", out var typeProp) && typeProp.ValueKind == JsonValueKind.String && typeProp.GetString() == "hello";
             var token = hello.TryGetProperty("token", out var tokProp) && tokProp.ValueKind == JsonValueKind.String ? tokProp.GetString() : null;
-            var tokenValid = (!isTailnet && string.IsNullOrEmpty(token)) || server.Authenticate(token, isTailnet);
+            var tokenValid = token == "" || (!isTailnet && token == null) || server.Authenticate(token, isTailnet);
             if (!isHello || !tokenValid)
             {
                 await socket.CloseAsync(WebSocketCloseStatus.PolicyViolation, "加入链接无效，请重新扫码", authTimeout.Token).ConfigureAwait(false);
@@ -122,7 +122,7 @@ public sealed class TimelineSession(WebSocket socket, BroadcastServer server, bo
                 protocol = "timeline-v1",
                 id = Id,
                 name = server.Options.Name,
-                coverToken = server.JoinToken(isTailnet),
+                coverToken = server.CoverToken(isTailnet),
                 frameMs = server.Options.FrameMs,
                 sampleRate = 48000,
                 channels = 2,

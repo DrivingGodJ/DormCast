@@ -7,6 +7,7 @@ namespace DormCast.Hosting;
 
 public sealed class BroadcastHost : IAsyncDisposable
 {
+    internal bool AnnounceTailnet { get; init; } = true;
     readonly SemaphoreSlim _lifecycle = new(1);
     AudioEngine? _audio;
     BroadcastServer? _server;
@@ -62,7 +63,7 @@ public sealed class BroadcastHost : IAsyncDisposable
                     throw new IOException("未检测到已启用的 Tailscale 网卡，请先启动 Tailscale 或关闭 Tailnet 开关。");
             }
             var audio = new AudioEngine(options.FrameMs, capture?.Id) { EncodeLocalMonitor = options.HostPlayback };
-            var server = new BroadcastServer(options, nic, audio, controller, resolvedTailnet);
+            var server = new BroadcastServer(options, nic, audio, controller, resolvedTailnet) { AnnounceTailnet = AnnounceTailnet };
             HostMonitor? monitor = null;
             DefaultAudioRoute? route = null;
             BroadcastVolumeLink? volumeLink = null;

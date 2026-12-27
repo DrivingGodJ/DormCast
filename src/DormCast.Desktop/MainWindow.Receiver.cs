@@ -248,22 +248,25 @@ public sealed partial class MainWindow
         _receiveScroll.Visibility = tag == "receive" ? Visibility.Visible : Visibility.Collapsed;
         _aboutScroll.Visibility = tag == "about" ? Visibility.Visible : Visibility.Collapsed;
 
-        if (tag == "receive")
-        {
-            if (_lanDiscovery == null)
-            {
-                _lanDiscovery = new LanHostDiscovery();
-                _lanDiscovery.Changed += hosts => DispatcherQueue.TryEnqueue(() => RenderDiscoveredHosts(hosts));
-                _lanDiscovery.Start();
-            }
-            else
-            {
-                _lanDiscovery.Refresh();
-            }
-            RenderDiscoveredHosts(_lanDiscovery.Hosts);
-        }
-
         UpdateModeLockState();
+    }
+
+    void SetDiscoveryVisible(bool visible)
+    {
+        if (!visible)
+        {
+            _lanDiscovery?.Dispose();
+            _lanDiscovery = null;
+            return;
+        }
+        if (_lanDiscovery != null) return;
+        var source = _lanDiscovery = new LanHostDiscovery();
+        source.Changed += _ => DispatcherQueue.TryEnqueue(() =>
+        {
+            if (_lanDiscovery == source) RenderDiscoveredHosts(source.Hosts);
+        });
+        source.Start();
+        RenderDiscoveredHosts(source.Hosts);
     }
 
     async Task ConnectFromUrlInputAsync()
@@ -281,11 +284,6 @@ public sealed partial class MainWindow
     async Task ConnectReceiverRoomAsync(SavedReceiverRoom room)
     {
         if (_host.Running || _busy) return;
-        if (System.Net.IPAddress.TryParse(room.Host, out var ip) && TailnetInterface.IsTailnet(ip) && string.IsNullOrEmpty(room.Token))
-        {
-            _rxSyncDetail.Text = "请粘贴主机的完整 Tailnet 链接，包含 #join= 后的密钥";
-            return;
-        }
         _rxUrlInput.Text = "";
         await DisconnectReceiverAsync();
         if (_host.Running || _busy) return;
@@ -355,7 +353,7 @@ public sealed partial class MainWindow
         _rxJoinButtons.Clear();
         if (hosts.Count == 0)
         {
-            _rxLanHint.Text = "未发现局域网广播";
+            _rxLanHint.Text = "正在自动搜索局域网和 Tailnet 广播…";
             UpdateModeLockState();
             return;
         }
@@ -364,7 +362,7 @@ public sealed partial class MainWindow
         {
             var title = Label(host.FriendlyName, 14);
             title.FontWeight = FontWeights.SemiBold;
-            var subtitle = Label($"{host.IpAddress}:{host.Port}", 12);
+            var subtitle = Label($"{(host.IsTailnet ? "Tailnet" : "局域网")} · {host.IpAddress}:{host.Port}", 12);
             var info = new StackPanel { Spacing = 2 };
             info.Children.Add(title);
             info.Children.Add(subtitle);

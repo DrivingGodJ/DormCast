@@ -40,7 +40,7 @@ if ($AllowTailnet) {
     $ts = $addresses[0]
     $alias = [WildcardPattern]::Escape($ts.InterfaceAlias)
     $ruleName = "$rulePrefix-Tailnet-TCP-$Port"
-    if ($PSCmdlet.ShouldProcess($resolvedExe, "Allow TCP $Port on $($ts.InterfaceAlias) at $($ts.IPAddress) for Tailnet peers only")) {
+    if ($PSCmdlet.ShouldProcess($resolvedExe, "Allow TCP $Port and DormCast UDP on $($ts.InterfaceAlias) at $($ts.IPAddress) for Tailnet peers only")) {
         $params = @{
             Program=$resolvedExe; Direction='Inbound'; Action='Allow'; Profile='Any'; Protocol='TCP'; LocalPort=$Port
             InterfaceAlias=$alias; LocalAddress=$ts.IPAddress; RemoteAddress='100.64.0.0/10'; EdgeTraversalPolicy='Block'
@@ -50,6 +50,14 @@ if ($AllowTailnet) {
         } else {
             New-NetFirewallRule @params -Name $ruleName -DisplayName "DormCast Tailnet Stream TCP $Port" | Out-Null
         }
-        Write-Host 'DormCast Tailnet TCP rule applied only to the detected Tailscale interface and IP.'
+        $ruleName = "$rulePrefix-Tailnet-UDP"
+        $params.Protocol = 'UDP'
+        $params.LocalPort = 'Any' # Browser ICE uses dynamic ports. Room announcements use UDP 41642.
+        if (Get-NetFirewallRule -Name $ruleName -ErrorAction SilentlyContinue) {
+            Set-NetFirewallRule @params -Name $ruleName | Out-Null
+        } else {
+            New-NetFirewallRule @params -Name $ruleName -DisplayName "DormCast Tailnet WebRTC and discovery UDP" | Out-Null
+        }
+        Write-Host 'DormCast Tailnet TCP and UDP rules applied only to the detected Tailscale interface and IP.'
     }
 }
