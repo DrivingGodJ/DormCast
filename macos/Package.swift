@@ -1,10 +1,14 @@
 // swift-tools-version: 5.10
+import Foundation
 import PackageDescription
 
+let deps = ProcessInfo.processInfo.environment["DORMCAST_DEPS"]
+let opusRoot = deps ?? "/opt/homebrew/opt/opus"
+let sslRoot = deps ?? "/opt/homebrew/opt/openssl@3"
 let staticLibraries: [String] = [
-    "/opt/homebrew/opt/opus/lib/libopus.a",
-    "/opt/homebrew/opt/openssl@3/lib/libssl.a",
-    "/opt/homebrew/opt/openssl@3/lib/libcrypto.a"
+    "\(opusRoot)/lib/libopus.a",
+    "\(sslRoot)/lib/libssl.a",
+    "\(sslRoot)/lib/libcrypto.a"
 ]
 
 let package = Package(

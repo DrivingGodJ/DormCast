@@ -47,15 +47,16 @@ cp "$BUILT_EXECUTABLE" "$MACOS_BIN_DIR/$EXECUTABLE_NAME"
 chmod +x "$MACOS_BIN_DIR/$EXECUTABLE_NAME"
 cp "$INFO_PLIST" "$CONTENTS_DIR/Info.plist"
 
-if [[ -d "$WWWROOT_SRC" ]]; then
-    cp -R "$WWWROOT_SRC" "$RESOURCES_DIR/wwwroot"
+# SwiftPM copies a relative wwwroot symlink for tests. Its destination does not
+# exist inside a standalone app. DormCastResources looks here first in the app.
+test -s "$WWWROOT_SRC/index.html"
+cp -RL "$WWWROOT_SRC" "$RESOURCES_DIR/wwwroot"
+if [[ -n "${DORMCAST_DEPS:-}" ]]; then
+    cp -R "$DORMCAST_DEPS/licenses" "$RESOURCES_DIR/Licenses"
 fi
-
-for bundle in "$BIN_DIR"/*.bundle; do
-    if [[ -d "$bundle" ]]; then
-        cp -R "$bundle" "$RESOURCES_DIR/"
-    fi
-done
+cp "$REPO_ROOT/LICENSE" "$RESOURCES_DIR/LICENSE"
+test -s "$RESOURCES_DIR/wwwroot/app.js"
+plutil -lint "$CONTENTS_DIR/Info.plist"
 
 if [[ -f "$ICON_SRC" ]]; then
     echo "==> Generating AppIcon.icns from $ICON_SRC..."
@@ -81,7 +82,7 @@ else
 fi
 
 echo "==> Ad-hoc code signing $APP_BUNDLE..."
-codesign --force --deep --sign - "$APP_BUNDLE"
+codesign --verbose=3 --force --sign - --timestamp=none "$APP_BUNDLE"
 codesign --verify --deep --strict "$APP_BUNDLE"
 
 echo "==> Done: $APP_BUNDLE"

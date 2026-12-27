@@ -14,9 +14,10 @@ permissions:
 jobs:
   macos:
     runs-on: macos-15
-    timeout-minutes: 20
+    timeout-minutes: 35
     env:
-      HOMEBREW_NO_AUTO_UPDATE: '1'
+      MACOSX_DEPLOYMENT_TARGET: '14.0'
+      DORMCAST_DEPS: ${{ github.workspace }}/macos/.build/native-deps
       DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
     steps:
       - uses: actions/checkout@v7
@@ -27,11 +28,23 @@ jobs:
           test "$(uname -m)" = arm64
           swift --version
           xcodebuild -version
-          for package in opus openssl@3; do
-            brew list --versions "$package" || brew install "$package"
-          done
-          test -f /opt/homebrew/opt/opus/lib/libopus.a
-          test -f /opt/homebrew/opt/openssl@3/lib/libssl.a
+      - uses: actions/cache@v5
+        id: native
+        with:
+          path: macos/.build/native-deps
+          key: arm64-macos14-xcode26.3-${{ hashFiles('macos/scripts/build-dependencies.sh') }}
+      - name: Build static dependencies for macOS 14
+        if: steps.native.outputs.cache-hit != 'true'
+        run: bash macos/scripts/build-dependencies.sh
+      - name: Use matching headers and archives
+        run: |
+          for lib in opus ssl crypto; do test -s "$DORMCAST_DEPS/lib/lib$lib.a"; done
+          test -s "$DORMCAST_DEPS/include/opus/opus.h"
+          test -s "$DORMCAST_DEPS/include/openssl/ssl.h"
+          test -L macos/Sources/COpus/include/opus
+          test -L macos/Sources/COpenSSL/include/openssl
+          ln -sfn "$DORMCAST_DEPS/include/opus" macos/Sources/COpus/include/opus
+          ln -sfn "$DORMCAST_DEPS/include/openssl" macos/Sources/COpenSSL/include/openssl
       - name: Test Swift package
         working-directory: macos
         run: swift test --no-parallel
