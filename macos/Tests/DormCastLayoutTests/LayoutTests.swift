@@ -20,9 +20,27 @@ func renderPages() throws {
                                 ipAddress: "192.168.1.12", port: 8080, displayName: "宿舍之音"),
                           .init(serviceName: "dormcast-11112222-8080", hostName: "100.100.0.5",
                                 ipAddress: "100.100.0.5", port: 8080, displayName: "一起听")]
+    // Preview active layouts without starting playback or exposing local state.
+    let track = NowPlayingInfo(title: "夜航", artist: "宿舍之音", album: "入夜之后",
+                               playing: true, durationSeconds: 242, hasSession: true, positionAvailable: true)
+    let artwork = NSImage(contentsOfFile: "Resources/wwwroot/icon-512.png")
     for tab in DormCastTab.allCases {
         vm.selectedTab = tab
         for width in [1200, 960, 780] {
+            vm.isBroadcasting = tab == .broadcast && width != 1200
+            vm.isReceiving = tab == .receive && width == 960
+            vm.coverImage = vm.isBroadcasting ? artwork : nil
+            vm.rxCoverImage = vm.isReceiving ? artwork : nil
+            vm.nowPlaying = vm.isBroadcasting ? track : .empty
+            vm.connectedCount = vm.isBroadcasting ? 2 : 0
+            vm.tailnetJoinURL = vm.isBroadcasting ? "http://100.100.0.5:8080/" : nil
+            if vm.isBroadcasting { vm.showTailnetLink() } else { vm.qrImage = nil }
+            vm.receiverSnapshot = .idle
+            if vm.isReceiving {
+                vm.receiverSnapshot.state = "正在收听"
+                vm.receiverSnapshot.nowPlaying = track
+                vm.receiverSnapshot.connected = true
+            }
             let view = NSHostingView(rootView: MainShellView(vm: vm, startServices: false))
             let rect = NSRect(x: 0, y: 0, width: CGFloat(width), height: 840)
             let window = NSWindow(contentRect: rect, styleMask: .borderless, backing: .buffered, defer: false)
