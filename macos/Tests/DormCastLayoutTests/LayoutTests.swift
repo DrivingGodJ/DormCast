@@ -10,7 +10,8 @@ import Testing
 @Test("Desktop pages fit standard and compact windows")
 func renderPages() throws {
     guard let directory = ProcessInfo.processInfo.environment["DORMCAST_LAYOUT_OUTPUT"] else { return }
-    _ = NSApplication.shared
+    NSApplication.shared.setActivationPolicy(.regular)
+    NSApp.activate(ignoringOtherApps: true)
     let vm = AppViewModel()
     vm.lanInterfaces = [.init(id: "en0", name: "Wi-Fi", address: "192.168.1.20",
                               mask: "255.255.255.0", hasGateway: true, isPhysical: true)]
@@ -24,6 +25,7 @@ func renderPages() throws {
     let track = NowPlayingInfo(title: "夜航", artist: "宿舍之音", album: "入夜之后",
                                playing: true, durationSeconds: 242, hasSession: true, positionAvailable: true)
     let artwork = NSImage(contentsOfFile: "Resources/wwwroot/icon-512.png")
+    if let artwork { NSApp.applicationIconImage = artwork }
     for tab in DormCastTab.allCases {
         vm.selectedTab = tab
         for width in [1200, 960, 780] {
@@ -37,26 +39,44 @@ func renderPages() throws {
             if vm.isBroadcasting { vm.showTailnetLink() } else { vm.qrImage = nil }
             vm.receiverSnapshot = .idle
             if vm.isReceiving {
+                vm.receiverSnapshot.detail = "已连接"
+                vm.receiverSnapshot.referenceDevice = "广播主机"
+                vm.receiverSnapshot.hostControl.enabled = true
                 vm.receiverSnapshot.state = "正在收听"
                 vm.receiverSnapshot.nowPlaying = track
                 vm.receiverSnapshot.connected = true
             }
-            let view = NSHostingView(rootView: MainShellView(vm: vm, startServices: false))
-            let rect = NSRect(x: 0, y: 0, width: CGFloat(width), height: 840)
-            let window = NSWindow(contentRect: rect, styleMask: .borderless, backing: .buffered, defer: false)
+            vm.statusDetail = vm.isBroadcasting ? "广播已开始" : vm.isReceiving ? "已连接" : "就绪"
+            let controller = NSHostingController(rootView: MainShellView(vm: vm, startServices: false))
+            let window = NSWindow(contentViewController: controller)
+            window.styleMask = [.titled, .resizable, .closable, .miniaturizable, .fullSizeContentView]
+            window.toolbarStyle = .unified
             window.appearance = NSAppearance(named: width == 780 ? .darkAqua : .aqua)
-            window.contentView = view
-            view.frame = rect
+            window.setContentSize(NSSize(width: CGFloat(width), height: 740))
+            window.center()
+            window.makeKeyAndOrderFront(nil)
+            let view = controller.view
             view.layoutSubtreeIfNeeded()
-            RunLoop.main.run(until: Date().addingTimeInterval(0.12))
+            RunLoop.main.run(until: Date().addingTimeInterval(0.45))
             view.layoutSubtreeIfNeeded()
+            window.displayIfNeeded()
             let bitmap = try #require(view.bitmapImageRepForCachingDisplay(in: view.bounds))
             view.cacheDisplay(in: view.bounds, to: bitmap)
             let png = try #require(bitmap.representation(using: .png, properties: [:]))
             #expect(png.count > 5000)
-            #expect(view.bounds.size == rect.size)
-            try png.write(to: URL(fileURLWithPath: directory).appendingPathComponent("\(tab.rawValue)-\(width).png"))
-            window.contentView = nil
+            #expect(abs(view.bounds.width - CGFloat(width)) <= 1)
+            let name = "\(tab.rawValue)-\(width).png"
+            try png.write(to: URL(fileURLWithPath: directory).appendingPathComponent(name))
+            // CacheDisplay may miss the system compositor's sidebar material.
+            // On CI optionally capture just this window, never the entire screen.
+            if ProcessInfo.processInfo.environment["GITHUB_ACTIONS"] == "true", window.windowNumber > 0 {
+                let shot = Process()
+                shot.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
+                shot.arguments = ["-x", "-o", "-l\(window.windowNumber)", directory + "/window-" + name]
+                if (try? shot.run()) != nil { shot.waitUntilExit() }
+            }
+            window.orderOut(nil)
+            window.contentViewController = nil
         }
     }
 }
