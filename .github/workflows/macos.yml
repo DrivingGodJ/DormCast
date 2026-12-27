@@ -73,21 +73,24 @@ jobs:
           ditto -x -k "$prefix.zip" distribution
           codesign --verify --deep --strict distribution/DormCast.app
           ln -s /Applications distribution/Applications
-          # DiskImages can transiently report "Resource busy" on hosted runners.
-          for attempt in 1 2 3; do
-            if hdiutil create -ov -volname DormCast -srcfolder distribution -format UDZO "$prefix.dmg"; then break; fi
-            if [[ "$attempt" = 3 ]]; then exit 1; fi
-            sleep 4
-          done
-          hdiutil verify "$prefix.dmg"
+          # DiskImages can keep the new image busy on hosted runners, even
+          # briefly after a successful create. Never upload an unverified DMG.
+          retry_image() {
+            for delay in 0 3 7 12 18; do
+              sleep "$delay"
+              if hdiutil "$@"; then return 0; fi
+            done
+            return 1
+          }
+          retry_image create -ov -volname DormCast -srcfolder distribution -format UDZO "$prefix.dmg"
+          retry_image verify "$prefix.dmg"
           mkdir mounted
-          hdiutil attach -readonly -nobrowse -mountpoint "$PWD/mounted" "$prefix.dmg"
+          retry_image attach -readonly -nobrowse -mountpoint "$PWD/mounted" "$prefix.dmg"
           trap 'hdiutil detach "$PWD/mounted"' EXIT
           codesign --verify --deep --strict mounted/DormCast.app
           cmp DormCast.app/Contents/MacOS/DormCastApp mounted/DormCast.app/Contents/MacOS/DormCastApp
           shasum -a 256 "$prefix.dmg" "$prefix.zip"
       - uses: actions/upload-artifact@v7
-        if: always() && hashFiles('macos/build/DormCast-*-macOS-arm64.zip') != ''
         with:
           name: DormCast-macOS-arm64
           if-no-files-found: error
