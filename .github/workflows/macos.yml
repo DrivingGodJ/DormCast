@@ -19,7 +19,7 @@ jobs:
       HOMEBREW_NO_AUTO_UPDATE: '1'
       DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
       - name: Check Apple Silicon toolchain and dependencies
@@ -55,7 +55,7 @@ jobs:
           codesign --verify --deep --strict mounted/DormCast.app
           cmp DormCast.app/Contents/MacOS/DormCastApp mounted/DormCast.app/Contents/MacOS/DormCastApp
           shasum -a 256 "$prefix.dmg" "$prefix.zip"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: DormCast-macOS-arm64
           if-no-files-found: error

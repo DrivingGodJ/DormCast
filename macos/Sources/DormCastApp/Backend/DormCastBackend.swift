@@ -50,12 +50,14 @@ public struct AudioEnvironmentSnapshot: Sendable {
 
     public init(
         interfaces: [LanInterfaceInfo],
+        tailnetAddress: String? = nil,
         captureDevices: [AudioDeviceChoice],
         outputDevices: [AudioDeviceChoice],
         defaultOutputDeviceId: String?,
         conflictingAudioMixers: [String] = []
     ) {
         self.interfaces = interfaces
+        self.tailnetAddress = tailnetAddress
         self.captureDevices = captureDevices
         self.outputDevices = outputDevices
         self.defaultOutputDeviceId = defaultOutputDeviceId
