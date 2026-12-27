@@ -53,14 +53,14 @@ public struct PermissionGuideSheet: View {
                 Button("重新检测设备") {
                     Task { await vm.refreshEnvironment() }
                 }
-                .dormCastGlassButton()
+                .buttonStyle(.bordered)
 
                 Spacer()
 
                 Button("完成") {
                     dismiss()
                 }
-                .dormCastGlassProminentButton()
+                .buttonStyle(.bordered)
             }
         }
         .padding(24)
@@ -86,10 +86,9 @@ public struct PermissionGuideSheet: View {
                     NSWorkspace.shared.open(url)
                 }
             }
-            .dormCastGlassButton()
+            .buttonStyle(.bordered)
         }
         .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .dormCastGlassCard(cornerRadius: 16, tone: .clear)
     }
 }

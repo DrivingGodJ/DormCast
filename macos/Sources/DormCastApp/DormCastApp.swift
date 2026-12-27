@@ -13,8 +13,8 @@ struct DormCastApp: App {
                     appDelegate.attach(viewModel: viewModel)
                 }
         }
-        .windowStyle(.hiddenTitleBar)
-        .defaultSize(width: 1200, height: 840)
+        .windowToolbarStyle(.unified)
+        .defaultSize(width: 1080, height: 740)
         .commands {
             CommandGroup(replacing: .appTermination) {
                 Button("退出宿舍之音") {
@@ -81,12 +81,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         if mainWindow !== window {
             mainWindow = window
             window.delegate = self
-            window.title = "宿舍之音 · DormCast \(viewModel?.appVersion ?? "0.9.5")"
-            window.titleVisibility = .hidden
-            window.titlebarAppearsTransparent = true
-            window.isMovableByWindowBackground = true
             window.minSize = NSSize(width: 780, height: 580)
-            window.styleMask.insert(.fullSizeContentView)
         }
     }
 

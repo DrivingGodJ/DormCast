@@ -2,544 +2,223 @@ import DormCastCore
 import SwiftUI
 
 public struct BroadcastView: View {
-    @Environment(\.colorScheme) private var colorScheme
     @ObservedObject var vm: AppViewModel
-    let palette: DormCastThemePalette
-    let accent: Color
-
-    @Namespace private var joinModeNamespace
+    private let accent = Color.accentColor
     @State private var advanced = false
 
     public var body: some View {
         GeometryReader { geo in
-            let stacked = geo.size.width < 748
-            let coverSize: CGFloat = geo.size.width < 880 ? 128 : 148
             ScrollView {
-                VStack(spacing: 16) {
-                    if vm.broadcastModeLocked { modeLockedBanner }
-                    if vm.hasConflictingAudioMixers { conflictingMixerBanner }
-                    VStack(spacing: 16) {
-                        if stacked {
-                            playerAndControl(coverSize: coverSize)
-                            joinAndQRCard
-                        } else {
-                            HStack(alignment: .top, spacing: 16) {
-                                playerAndControl(coverSize: coverSize)
-                                    .frame(maxWidth: .infinity)
-                                joinAndQRCard.frame(width: (geo.size.width - 28) / 2.25)
-                            }
+                VStack(alignment: .leading, spacing: 22) {
+                    if vm.broadcastModeLocked {
+                        ContentUnavailableView {
+                            Label("正在接收广播", systemImage: "hifispeaker.2")
+                        } description: {
+                            Text("断开接收后即可开始广播。")
+                        } actions: {
+                            Button("返回接收") { vm.selectTab(.receive) }
                         }
+                    } else {
+                        if vm.hasConflictingAudioMixers {
+                            Label("请先退出 \(vm.conflictingAudioMixers.joined(separator: "、"))，再刷新设备。",
+                                  systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
+                        }
+                        if geo.size.width >= 735 {
+                            HStack(alignment: .top, spacing: 24) {
+                                player
+                                Divider()
+                                sharing.frame(width: min(320, geo.size.width * 0.35))
+                            }
+                        } else {
+                            player
+                            Divider()
+                            sharing
+                        }
+                        Divider()
                         BroadcastSettings(vm: vm)
-                        DisclosureGroup(isExpanded: $advanced) {
-                            VStack(alignment: .leading, spacing: 14) {
+                        Divider()
+                        DisclosureGroup("高级选项", isExpanded: $advanced) {
+                            VStack(alignment: .leading, spacing: 18) {
                                 AdvancedBroadcastSettings(vm: vm)
                                 Divider()
                                 listenersAndDiagnosticsCard
                             }
-                            .padding(.top, 14)
-                        } label: {
-                            Text("高级选项").font(.system(size: 15, weight: .semibold))
+                            .padding(.top, 12)
                         }
-                        .padding(20)
-                        .dormCastGlassCard(cornerRadius: 14)
                     }
-                    .opacity(vm.broadcastModeLocked ? 0.52 : 1)
-                    .disabled(vm.broadcastModeLocked)
                 }
-                .padding(6)
+                .frame(maxWidth: 960, alignment: .leading)
+                .padding(26)
+                .frame(maxWidth: .infinity)
             }
         }
     }
 
-    private func playerAndControl(coverSize: CGFloat) -> some View {
-        VStack(spacing: 16) {
-            VStack(alignment: .leading, spacing: 12) {
-                nowPlayingCard(coverSize: coverSize)
-                if vm.nowPlaying.positionAvailable && vm.nowPlaying.durationSeconds > 0 { hostTrackProgressRow }
-                volumeAndRouteCard
-            }
-            .padding(20)
-            .dormCastGlassCard(cornerRadius: 14)
-            heroBroadcastCard
-        }
-    }
-
-    // MARK: - Banners
-
-    private var modeLockedBanner: some View {
-        HStack(spacing: 10) {
-            Image(systemName: "exclamationmark.triangle.fill")
-                .foregroundStyle(.orange)
-            Text("接收中，广播已禁用")
-                .font(.system(size: 13, weight: .medium))
-            Spacer()
-            Button("返回接收") {
-                vm.selectTab(.receive)
-            }
-            .dormCastGlassButton()
-        }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 10)
-        .dormCastGlassCard(cornerRadius: 14, tint: .orange)
-    }
-
-    private var conflictingMixerBanner: some View {
-        let names = vm.conflictingAudioMixers.joined(separator: "、")
-        return HStack(alignment: .top, spacing: 10) {
-            Image(systemName: "speaker.wave.2.bubble.left.fill")
-                .foregroundStyle(.orange)
-                .padding(.top, 2)
-            VStack(alignment: .leading, spacing: 3) {
-                Text("检测到冲突混音软件（\(names)），已禁止开始广播")
-                    .font(.system(size: 13, weight: .semibold))
-                Text("免驱动系统音频采集无法与 \(names) 同时运行，请先完全退出 \(names) 后点击「刷新检测」即可开始广播。")
-                    .font(.system(size: 11.5))
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            Spacer()
-            Button("刷新检测") {
-                Task { await vm.refreshEnvironment() }
-            }
-            .dormCastGlassButton()
-        }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 10)
-        .dormCastGlassCard(cornerRadius: 14, tint: .orange)
-    }
-
-    // MARK: - 1. Hero Broadcast Card
-
-    private var heroBroadcastCard: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            HStack(alignment: .center, spacing: 10) {
-                HStack(spacing: 8) {
-                    Circle()
-                        .fill(vm.isBroadcasting ? accent : Color.secondary.opacity(0.5))
-                        .frame(width: 9, height: 9)
-                    Text(vm.isBroadcasting ? "正在广播" : "未广播")
-                        .font(.system(size: 14, weight: .semibold))
+    private var player: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            HStack(spacing: 18) {
+                PlaybackArtwork(cover: vm.coverImage, side: 124)
+                VStack(alignment: .leading, spacing: 5) {
+                    Text(vm.nowPlaying.title.isEmpty
+                         ? (vm.nowPlaying.source.isEmpty ? "等待播放" : prettySourceName(vm.nowPlaying.source))
+                         : vm.nowPlaying.title)
+                        .font(.title2.bold()).lineLimit(2)
+                    if !vm.nowPlaying.artist.isEmpty { Text(vm.nowPlaying.artist).lineLimit(1) }
+                    if !vm.nowPlaying.album.isEmpty { Text(vm.nowPlaying.album).foregroundStyle(.secondary).lineLimit(1) }
+                    if !vm.nowPlaying.hasSession {
+                        Text("播放音乐后显示曲目信息").font(.callout).foregroundStyle(.secondary)
+                    }
+                    transport.padding(.top, 8)
                 }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 6)
-                .dormCastGlassCard(cornerRadius: 999, tone: .clear, tint: vm.isBroadcasting ? accent : nil)
-
-                if vm.isBroadcasting {
-                    Label(vm.elapsedText, systemImage: "clock")
-                        .font(.system(size: 12, weight: .medium, design: .monospaced))
-                        .foregroundStyle(.secondary)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 5)
-                        .dormCastGlassCard(cornerRadius: 999, tone: .clear)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            if vm.nowPlaying.positionAvailable && vm.nowPlaying.durationSeconds > 0 {
+                HStack {
+                    Text(AppViewModel.formatTrackTime(vm.hostPositionSeconds))
+                    ProgressView(value: min(1, max(0, vm.hostPositionSeconds / vm.nowPlaying.durationSeconds)))
+                    Text(AppViewModel.formatTrackTime(vm.nowPlaying.durationSeconds))
                 }
-
+                .monospacedDigit().font(.caption).foregroundStyle(.secondary)
+            }
+            VStack(alignment: .leading, spacing: 4) {
+                HStack {
+                    Button { vm.toggleLocalMute() } label: {
+                        Label(vm.isMuted ? "取消静音" : "静音", systemImage: vm.isMuted ? "speaker.slash.fill" : "speaker.wave.1.fill")
+                    }.buttonStyle(.borderless).labelStyle(.iconOnly)
+                    Slider(value: Binding(get: { vm.volumePercent }, set: vm.setLocalVolumePercent), in: 0...100)
+                        .accessibilityLabel("音量")
+                    Image(systemName: "speaker.wave.3.fill").foregroundStyle(.secondary)
+                    Text(vm.speakerVolume == nil ? "—" : vm.isMuted ? "静音" : "\(Int(vm.volumePercent.rounded()))%")
+                        .monospacedDigit().frame(width: 42, alignment: .trailing)
+                }
+                .disabled(vm.speakerVolume == nil)
+                Text(vm.options.hostPlayback ? (vm.selectedOutputDevice?.displayTitle ?? "输出设备未连接") : "本机发声已关闭")
+                    .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+            }
+            Divider()
+            HStack {
+                Label(vm.isBroadcasting ? "正在广播" : "未广播", systemImage: "dot.radiowaves.left.and.right")
+                    .font(.headline)
                 Spacer()
-
                 Text(vm.selectedInterface?.address ?? "检测网络…")
-                    .font(.system(size: 12, design: .monospaced))
-                    .foregroundStyle(.secondary)
+                    .font(.callout.monospacedDigit()).foregroundStyle(.secondary)
             }
-
-            HStack(spacing: 12) {
-                metricPill(title: "收听设备", value: "\(vm.connectedCount) 台", icon: "headphones")
-                metricPill(
-                    title: "延迟目标",
-                    value: vm.isBroadcasting ? (vm.connectedCount == 0 ? "—" : "\(Int(vm.syncState.targetMs.rounded())) ms") : "—",
-                    icon: "metronome"
-                )
+            HStack(spacing: 28) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("收听设备").foregroundStyle(.secondary)
+                    Text("\(vm.connectedCount) 台").font(.title2).monospacedDigit()
+                }
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("延迟目标").foregroundStyle(.secondary)
+                    Text(vm.isBroadcasting && vm.connectedCount > 0 ? "\(Int(vm.syncState.targetMs.rounded())) ms" : "—")
+                        .font(.title2).monospacedDigit()
+                }
+                if vm.isBroadcasting {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("电平").foregroundStyle(.secondary)
+                        ProgressView(value: min(1, max(0, vm.peakLevel)))
+                    }
+                }
             }
-
             if !vm.hasAudioCaptureReady {
-                Button("配置系统音频权限") { vm.showPermissionGuide = true }
+                Button("配置系统音频权限…") { vm.showPermissionGuide = true }
             }
-
             Button {
                 Task { await vm.toggleBroadcast() }
             } label: {
-                HStack(spacing: 8) {
-                    if vm.isBusy {
-                        ProgressView()
-                            .controlSize(.small)
-                    } else {
-                        Image(systemName: vm.isBroadcasting ? "stop.fill" : "dot.radiowaves.left.and.right")
-                    }
-                    Text(vm.startButtonTitle)
-                        .font(.system(size: 15, weight: .semibold))
-                }
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 8)
+                Label(vm.startButtonTitle, systemImage: vm.isBroadcasting ? "stop.fill" : "dot.radiowaves.left.and.right")
+                    .font(.headline)
+                    .frame(maxWidth: .infinity)
             }
+            .buttonStyle(.bordered)
+            .controlSize(.large)
             .disabled(!vm.canPressStartStop)
-            .dormCastGlassProminentButton(tint: vm.isBroadcasting ? .red : accent)
-        }
-        .padding(20)
-        .dormCastGlassCard(cornerRadius: 14)
-    }
-
-    private func metricPill(title: String, value: String, icon: String) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Label(title, systemImage: icon)
-                .font(.system(size: 11, weight: .medium))
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
-                .minimumScaleFactor(0.8)
-            Text(value)
-                .font(.system(size: 22, weight: .semibold))
-                .monospacedDigit()
-                .lineLimit(1)
-                .minimumScaleFactor(0.75)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    // MARK: - 2. Now Playing & Cover Card
-
-    private func nowPlayingCard(coverSize: CGFloat) -> some View {
-        HStack(alignment: .center, spacing: 18) {
-            ZStack {
-                RoundedRectangle(cornerRadius: 16, style: .continuous)
-                    .fill(palette.accentSoft)
-                    .frame(width: coverSize, height: coverSize)
-                    .shadow(color: palette.coverGlow, radius: 18, x: 0, y: 8)
-
-                if let cover = vm.coverImage {
-                    Image(nsImage: cover)
-                        .resizable()
-                        .scaledToFill()
-                        .frame(width: coverSize, height: coverSize)
-                        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-                } else {
-                    Text("◉")
-                        .font(.system(size: 46, weight: .light))
-                        .foregroundStyle(accent.opacity(0.85))
-                }
+    private var transport: some View {
+        HStack(spacing: 20) {
+            Button { Task { await vm.sendHostMediaAction(.previous) } } label: {
+                Label("上一首", systemImage: "backward.fill")
             }
-
-            VStack(alignment: .leading, spacing: 8) {
-                HStack(spacing: 8) {
-                    Text(!vm.nowPlaying.title.isEmpty ? vm.nowPlaying.title : (!vm.nowPlaying.source.isEmpty ? prettySourceName(vm.nowPlaying.source) : "等待播放"))
-                        .font(.system(size: 20, weight: .semibold))
-                        .lineLimit(2)
-
-                    Spacer(minLength: 0)
+            Button {
+                Task {
+                    let action: HostControlAction = vm.nowPlaying.hasSession ? (vm.nowPlaying.playing ? .pause : .play) : .toggle
+                    await vm.sendHostMediaAction(action)
                 }
-
-                if !vm.nowPlaying.artist.isEmpty {
-                    Text(vm.nowPlaying.artist)
-                        .font(.system(size: 14, weight: .medium))
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                } else if !vm.nowPlaying.hasSession && !vm.nowPlaying.source.isEmpty {
-                    Text("无法读取曲目与播放状态 · 点击直接切换播放/暂停")
-                        .font(.system(size: 12))
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                }
-
-                if !vm.nowPlaying.album.isEmpty {
-                    Text(vm.nowPlaying.album)
-                        .font(.system(size: 12))
-                        .foregroundStyle(.tertiary)
-                        .lineLimit(1)
-                }
-
-                ViewThatFits(in: .horizontal) {
-                    HStack(spacing: 10) {
-                        mediaControlButtons
-                        Spacer(minLength: 8)
-                        peakMeterBar
-                            .frame(width: 110)
-                    }
-
-                    VStack(alignment: .leading, spacing: 10) {
-                        mediaControlButtons
-                        peakMeterBar
-                            .frame(maxWidth: .infinity)
-                    }
-                }
-                .padding(.top, 4)
+            } label: {
+                Label("播放或暂停", systemImage: vm.nowPlaying.hasSession && vm.nowPlaying.playing ? "pause.fill" : "play.fill")
+                    .font(.title2)
+            }
+            Button { Task { await vm.sendHostMediaAction(.next) } } label: {
+                Label("下一首", systemImage: "forward.fill")
             }
         }
+        .font(.title3)
+        .labelStyle(.iconOnly)
+        .buttonStyle(.plain)
     }
 
-    private var hostTrackProgressRow: some View {
-        let duration = max(1.0, vm.nowPlaying.durationSeconds)
-        let position = min(max(0, vm.hostPositionSeconds), duration)
-        let fraction = min(1.0, max(0.0, position / duration))
-        return HStack(spacing: 8) {
-            Text(AppViewModel.formatTrackTime(position))
-                .font(.system(size: 10.5, design: .monospaced))
-                .foregroundStyle(.secondary)
-                .monospacedDigit()
-
-            GeometryReader { proxy in
-                ZStack(alignment: .leading) {
-                    Capsule()
-                        .fill(Color.primary.opacity(0.12))
-                    Capsule()
-                        .fill(accent)
-                        .frame(width: max(4, proxy.size.width * fraction))
-                }
+    private enum JoinMode { case fixed, ipv4, tailnet }
+    private var joinMode: Binding<JoinMode> {
+        Binding(get: {
+            vm.showingTailnet ? .tailnet : (vm.useIPv4Join || (vm.isBroadcasting && !vm.fixedAddressAvailable) ? .ipv4 : .fixed)
+        }, set: { mode in
+            switch mode {
+            case .fixed: vm.setJoinMode(useIPv4: false)
+            case .ipv4: vm.setJoinMode(useIPv4: true)
+            case .tailnet: vm.showTailnetLink()
             }
-            .frame(height: 5)
-
-            Text(AppViewModel.formatTrackTime(duration))
-                .font(.system(size: 10.5, design: .monospaced))
-                .foregroundStyle(.secondary)
-                .monospacedDigit()
-        }
-        .padding(.top, 2)
+        })
     }
 
-    private var mediaControlButtons: some View {
-        DormCastGlassContainer(spacing: 8) {
-            HStack(spacing: 8) {
-                Button {
-                    Task { await vm.sendHostMediaAction(.previous) }
-                } label: {
-                    Image(systemName: "backward.fill")
-                        .frame(width: 28, height: 24)
-                }
-                .dormCastGlassButton()
-
-                Button {
-                    Task {
-                        let action: HostControlAction = vm.nowPlaying.hasSession
-                            ? (vm.nowPlaying.playing ? .pause : .play)
-                            : .toggle
-                        await vm.sendHostMediaAction(action)
-                    }
-                } label: {
-                    Image(systemName: vm.nowPlaying.hasSession ? (vm.nowPlaying.playing ? "pause.fill" : "play.fill") : "playpause.fill")
-                        .frame(width: 34, height: 24)
-                }
-                .help(vm.nowPlaying.hasSession ? (vm.nowPlaying.playing ? "暂停" : "播放") : "播放 / 暂停切换")
-                .dormCastGlassButton(tint: accent)
-
-                Button {
-                    Task { await vm.sendHostMediaAction(.next) }
-                } label: {
-                    Image(systemName: "forward.fill")
-                        .frame(width: 28, height: 24)
-                }
-                .dormCastGlassButton()
+    private var sharing: some View {
+        VStack(spacing: 14) {
+            Text("扫码加入").font(.headline).frame(maxWidth: .infinity, alignment: .leading)
+            Picker("接入方式", selection: joinMode) {
+                Text("固定地址").tag(JoinMode.fixed).disabled(!vm.fixedAddressAvailable)
+                Text("IPv4").tag(JoinMode.ipv4)
+                Text("Tailnet").tag(JoinMode.tailnet).disabled(vm.tailnetJoinURL == nil)
             }
-        }
-    }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .disabled(!vm.isBroadcasting)
 
-    private var peakMeterBar: some View {
-        VStack(alignment: .trailing, spacing: 4) {
-            Text(vm.isBroadcasting ? "电平 \(Int((min(1, max(0, vm.peakLevel)) * 100).rounded()))%" : "实时电平")
-                .font(.system(size: 10, design: .monospaced))
-                .foregroundStyle(.secondary)
-            GeometryReader { proxy in
-                let clamped = min(1.0, max(0.0, vm.peakLevel))
-                ZStack(alignment: .leading) {
-                    Capsule()
-                        .fill(Color.primary.opacity(0.10))
-                    Capsule()
-                        .fill(accent)
-                        .frame(width: max(4, proxy.size.width * clamped))
-                        .animation(.linear(duration: 0.12), value: clamped)
+            if let qr = vm.qrImage {
+                Image(nsImage: qr).interpolation(.none).resizable().scaledToFit()
+                    .frame(width: 164, height: 164)
+                    .padding(8).background(.white, in: RoundedRectangle(cornerRadius: 10))
+                    .accessibilityLabel("加入广播二维码")
+                Text(vm.displayedJoinURL).font(.caption.monospaced()).lineLimit(4).textSelection(.enabled)
+                Text(vm.showingTailnet ? "通过 Tailscale 连接" : vm.addressStatus)
+                    .foregroundStyle(.secondary).font(.caption)
+            } else {
+                ContentUnavailableView {
+                    Label("等待广播", systemImage: "qrcode")
+                } description: {
+                    Text("开始广播后，手机可扫码收听。")
                 }
+                .frame(minHeight: 185)
             }
-            .frame(height: 6)
-        }
-    }
-
-    // MARK: - 3. Volume & Route Card
-
-    private var volumeAndRouteCard: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 8) {
-                Text("音量")
-                    .font(.system(size: 14, weight: .semibold))
-                Spacer()
-                if let speaker = vm.speakerVolume {
-                    Text(speaker.isSoftwareControlled ? "软件音量" : "系统音量")
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(.secondary)
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 3)
-                        .dormCastGlassCard(cornerRadius: 999, tone: .clear)
-                }
-                Text(vm.speakerVolume == nil ? "—" : (vm.isMuted ? "静音" : "\(Int(vm.volumePercent.rounded()))%"))
-                    .font(.system(size: 13, weight: .semibold, design: .monospaced))
-                    .foregroundStyle(vm.isMuted ? Color.orange : accent)
-            }
-
-            HStack(spacing: 12) {
-                Button {
-                    vm.toggleLocalMute()
-                } label: {
-                    HStack(spacing: 6) {
-                        Image(systemName: vm.isMuted ? "speaker.slash.fill" : "speaker.wave.2.fill")
-                        Text(vm.isMuted ? "已静音" : "静音")
-                            .font(.system(size: 12, weight: .medium))
-                    }
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 7)
-                }
-                .buttonStyle(.plain)
-                .dormCastInteractiveGlass(in: Capsule(), tint: vm.isMuted ? .orange : nil)
-                .disabled(vm.speakerVolume == nil)
-
-                Slider(
-                    value: Binding(
-                        get: { vm.volumePercent },
-                        set: { vm.setLocalVolumePercent($0) }
-                    ),
-                    in: 0...100,
-                    step: 1
-                )
-                .tint(accent)
-                .disabled(vm.speakerVolume == nil)
-            }
-
-            Text(vm.options.hostPlayback ? (vm.selectedOutputDevice?.displayTitle ?? "输出设备未连接") : "本机发声已关闭")
-                .font(.system(size: 12))
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
-        }
-    }
-
-    private var joinAndQRCard: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            Text("扫码加入")
-                .font(.system(size: 16, weight: .semibold))
-            joinModeSegmentedPicker
-
             HStack {
-                Spacer()
-                ZStack {
-                    RoundedRectangle(cornerRadius: 16, style: .continuous)
-                        .fill(.white)
-                        .frame(width: 178, height: 178)
-                        .shadow(color: .black.opacity(0.14), radius: 12, x: 0, y: 6)
-
-                    if let qr = vm.qrImage {
-                        Image(nsImage: qr)
-                            .interpolation(.none)
-                            .resizable()
-                            .scaledToFit()
-                            .frame(width: 158, height: 158)
-                    } else {
-                        VStack(spacing: 8) {
-                            Image(systemName: "qrcode")
-                                .font(.system(size: 40, weight: .light))
-                                .foregroundStyle(Color.gray.opacity(0.45))
-                            Text("开始广播后生成")
-                                .font(.system(size: 11, weight: .medium))
-                                .foregroundStyle(Color.gray)
-                        }
-                    }
-                }
-                Spacer()
-            }
-            .padding(.vertical, 2)
-
-            VStack(alignment: .leading, spacing: 6) {
-                Text(vm.displayedJoinURL.isEmpty ? "开始广播后显示加入链接" : vm.displayedJoinURL)
-                    .font(.system(size: 11, design: .monospaced))
-                    .foregroundStyle(vm.displayedJoinURL.isEmpty ? .tertiary : .primary)
-                    .textSelection(.enabled)
-                    .lineLimit(3)
-                    .frame(maxWidth: .infinity, minHeight: 36, alignment: .leading)
-                    .padding(10)
-                    .dormCastGlassCard(cornerRadius: 12, tone: .clear)
-
-                HStack(spacing: 6) {
-                    Image(systemName: vm.fixedAddressAvailable ? "bonjour" : "network")
-                        .font(.system(size: 11))
-                        .foregroundStyle(vm.fixedAddressAvailable ? accent : .secondary)
-                    Text(vm.showingTailnet ? "Tailnet · 浏览器或客户端扫码加入" : (vm.isBroadcasting ? vm.addressStatus : "支持固定地址、IPv4 和 Tailnet"))
-                        .font(.system(size: 11))
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                }
-            }
-
-            HStack(spacing: 10) {
-                Button {
-                    vm.copyJoinURL()
-                } label: {
+                Button { vm.copyJoinURL() } label: {
                     Label(vm.didCopyLink ? "已复制" : "复制链接", systemImage: vm.didCopyLink ? "checkmark" : "doc.on.doc")
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.8)
-                        .frame(maxWidth: .infinity)
                 }
-                .disabled(!vm.isBroadcasting || vm.displayedJoinURL.isEmpty)
-                .dormCastGlassButton(tint: vm.didCopyLink ? accent : nil)
-
-                Button {
-                    vm.openJoinURLInBrowser()
-                } label: {
+                Button { vm.openJoinURLInBrowser() } label: {
                     Label("浏览器打开", systemImage: "safari")
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.8)
-                        .frame(maxWidth: .infinity)
                 }
-                .disabled(!vm.isBroadcasting || vm.displayedJoinURL.isEmpty)
-                .dormCastGlassButton()
             }
-
-            Divider().opacity(0.35)
-
-            HStack(spacing: 12) {
+            .disabled(vm.displayedJoinURL.isEmpty)
+            Menu("下载客户端") {
                 Link("安卓 APK", destination: URL(string: "https://github.com/DrivingGodJ/DormCast/releases/download/v0.9.5/DormCast-Receiver-0.9.5.apk")!)
-                Spacer()
-                Link("Windows EXE", destination: URL(string: "https://github.com/DrivingGodJ/DormCast/releases/download/v0.9.5/DormCast-0.9.5-Setup-x64.exe")!)
-                Spacer()
+                Link("Windows 安装包", destination: URL(string: "https://github.com/DrivingGodJ/DormCast/releases/download/v0.9.5/DormCast-0.9.5-Setup-x64.exe")!)
                 Link("全部版本", destination: URL(string: "https://github.com/DrivingGodJ/DormCast/releases/latest")!)
             }
-            .font(.system(size: 11, weight: .medium))
-            .foregroundStyle(accent)
-        }
-        .padding(20)
-        .dormCastGlassCard(cornerRadius: 14)
-    }
-
-    private var joinModeSegmentedPicker: some View {
-        DormCastGlassContainer(spacing: 4) {
-            HStack(spacing: 4) {
-                joinModePill(title: "固定地址", selected: !vm.showingTailnet && !vm.useIPv4Join && vm.fixedAddressAvailable,
-                             enabled: vm.isBroadcasting && vm.fixedAddressAvailable) { vm.setJoinMode(useIPv4: false) }
-                joinModePill(title: "IPv4", selected: !vm.showingTailnet && vm.useIPv4Join,
-                             enabled: vm.isBroadcasting) { vm.setJoinMode(useIPv4: true) }
-                joinModePill(title: "Tailnet", selected: vm.showingTailnet,
-                             enabled: vm.isBroadcasting && vm.tailnetJoinURL != nil) { vm.showTailnetLink() }
-            }
-            .padding(4)
-            .dormCastGlassCard(cornerRadius: 999, tone: .clear)
+            .menuStyle(.borderlessButton)
+            .fixedSize()
         }
     }
-
-    private func joinModePill(title: String, selected active: Bool, enabled: Bool, action: @escaping () -> Void) -> some View {
-        let selected = enabled && active
-        return Button {
-            withAnimation(.spring(response: 0.3, dampingFraction: 0.8)) {
-                action()
-            }
-        } label: {
-            Text(title)
-                .font(.system(size: 11, weight: selected ? .semibold : .medium))
-                .padding(.horizontal, 10)
-                .padding(.vertical, 4)
-                .foregroundStyle(selected ? palette.inkColor(for: colorScheme) : (enabled ? .primary : .secondary))
-        }
-        .buttonStyle(.plain)
-        .disabled(!enabled)
-        .background {
-            if selected {
-                Capsule()
-                    .fill(accent)
-                    .dormCastGlassID("joinModeActive", in: joinModeNamespace)
-                    .dormCastGlassTransitionMatched()
-            }
-        }
-    }
-
-    // MARK: - 5. Expandable Listeners & Sync Diagnostics Card
 
     private var listenersAndDiagnosticsCard: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -557,7 +236,6 @@ public struct BroadcastView: View {
                 } label: {
                     Label("导出诊断", systemImage: "square.and.arrow.up")
                 }
-                .dormCastGlassButton()
             }
 
             Group {
@@ -607,8 +285,7 @@ public struct BroadcastView: View {
                 }
             }
         }
-        .padding(14)
-        .dormCastGlassCard(cornerRadius: 14, tone: .clear)
+        .padding(.vertical, 10)
     }
 
     private func badge(_ text: String, color: Color) -> some View {

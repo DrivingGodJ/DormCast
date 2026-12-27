@@ -4,44 +4,36 @@ import SwiftUI
 
 public struct SettingsView: View {
     @ObservedObject var vm: AppViewModel
-    let palette: DormCastThemePalette
-    let accent: Color
 
     public var body: some View {
         ScrollView {
-            VStack(spacing: 16) {
-                VStack(alignment: .leading, spacing: 10) {
-                    Text("宿舍之音 · DormCast").font(.system(size: 22, weight: .semibold))
-                    Text("版本 v\(vm.appVersion)").foregroundStyle(.secondary)
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(20)
-                .dormCastGlassCard(cornerRadius: 14)
-
-                VStack(alignment: .leading, spacing: 12) {
-                    Text("项目链接").font(.system(size: 16, weight: .semibold))
-                    HStack(spacing: 20) {
-                        Link("GitHub 仓库", destination: URL(string: "https://github.com/DrivingGodJ/DormCast")!)
-                        Link("发布页面", destination: URL(string: "https://github.com/DrivingGodJ/DormCast/releases")!)
-                        Link("反馈问题", destination: URL(string: "https://github.com/DrivingGodJ/DormCast/issues")!)
+            VStack(alignment: .leading, spacing: 22) {
+                HStack(spacing: 16) {
+                    Image(nsImage: NSApp.applicationIconImage).resizable().frame(width: 72, height: 72)
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("宿舍之音 · DormCast").font(.title2.bold())
+                        Text("版本 v\(vm.appVersion)").foregroundStyle(.secondary)
                     }
-                    .foregroundStyle(accent)
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(20)
-                .dormCastGlassCard(cornerRadius: 14)
-                updatesAndAboutCard
+                Divider()
+                HStack(spacing: 20) {
+                    Link("GitHub 仓库", destination: URL(string: "https://github.com/DrivingGodJ/DormCast")!)
+                    Link("发布页面", destination: URL(string: "https://github.com/DrivingGodJ/DormCast/releases")!)
+                    Link("反馈问题", destination: URL(string: "https://github.com/DrivingGodJ/DormCast/issues")!)
+                }
+                Divider()
+                updatesAndAbout
             }
+            .frame(maxWidth: 720, alignment: .leading)
+            .padding(26)
             .frame(maxWidth: .infinity)
-            .padding(6)
         }
-        .scrollIndicators(.automatic)
     }
 
-    private var updatesAndAboutCard: some View {
+    private var updatesAndAbout: some View {
         VStack(alignment: .leading, spacing: 14) {
             Text("软件更新").font(.system(size: 16, weight: .semibold))
-            Toggle("启动时静默检查 GitHub 更新", isOn: $vm.silentUpdateCheckEnabled)
+            Toggle("启动时静默检查 GitHub 更新", isOn: $vm.silentUpdateCheckEnabled).toggleStyle(.switch)
 
             HStack(spacing: 12) {
                 Text(vm.updateStatus.summaryText)
@@ -58,13 +50,13 @@ public struct SettingsView: View {
                         Text("检查更新")
                     }
                 }
-                .dormCastGlassButton()
+                .buttonStyle(.bordered)
 
                 if case .available(let release) = vm.updateStatus {
                     Button(release.isImportant ? "查看重要更新" : "查看更新详情") {
                         vm.showUpdateSheet = true
                     }
-                    .dormCastGlassProminentButton(tint: accent)
+                    .buttonStyle(.bordered)
                 }
             }
 
@@ -86,15 +78,14 @@ public struct SettingsView: View {
                         Button("前往下载") {
                             NSWorkspace.shared.open(release.downloadURL)
                         }
-                        .dormCastGlassButton(tint: accent)
+                        .buttonStyle(.bordered)
                         Spacer()
                     }
                 }
                 .padding(12)
-                .dormCastGlassCard(cornerRadius: 14, tone: .clear)
             }
 
-            Divider().opacity(0.3)
+            Divider()
 
             HStack {
                 Text("关闭窗口会保留菜单栏图标，选择「退出程序」可结束运行。")
@@ -107,11 +98,9 @@ public struct SettingsView: View {
                         NSApp.terminate(nil)
                     }
                 }
-                .dormCastGlassButton(tint: .red)
+                .buttonStyle(.bordered)
             }
         }
-        .padding(20)
-        .dormCastGlassCard(cornerRadius: 14)
     }
 }
 
@@ -143,7 +132,6 @@ public struct UpdateReleaseSheet: View {
                 }
                 .frame(maxHeight: 220)
                 .padding(12)
-                .dormCastGlassCard(cornerRadius: 14, tone: .clear)
 
                 if !release.sha256.isEmpty {
                     VStack(alignment: .leading, spacing: 4) {
@@ -160,7 +148,7 @@ public struct UpdateReleaseSheet: View {
                     Button("稍后") {
                         dismiss()
                     }
-                    .dormCastGlassButton()
+                    .buttonStyle(.bordered)
 
                     Spacer()
 
@@ -168,13 +156,13 @@ public struct UpdateReleaseSheet: View {
                         NSWorkspace.shared.open(release.downloadURL)
                         dismiss()
                     }
-                    .dormCastGlassProminentButton()
+                    .buttonStyle(.bordered)
                 }
             } else {
                 Text("暂无待处理的更新。")
                     .font(.system(size: 14))
                 Button("关闭") { dismiss() }
-                    .dormCastGlassButton()
+                    .buttonStyle(.bordered)
             }
         }
         .padding(22)

@@ -22,13 +22,15 @@ func renderPages() throws {
                                 ipAddress: "100.100.0.5", port: 8080, displayName: "一起听")]
     for tab in DormCastTab.allCases {
         vm.selectedTab = tab
-        for width in [1200, 780] {
+        for width in [1200, 960, 780] {
             let view = NSHostingView(rootView: MainShellView(vm: vm, startServices: false))
             let rect = NSRect(x: 0, y: 0, width: CGFloat(width), height: 840)
             let window = NSWindow(contentRect: rect, styleMask: .borderless, backing: .buffered, defer: false)
             window.appearance = NSAppearance(named: width == 780 ? .darkAqua : .aqua)
             window.contentView = view
             view.frame = rect
+            view.layoutSubtreeIfNeeded()
+            RunLoop.main.run(until: Date().addingTimeInterval(0.12))
             view.layoutSubtreeIfNeeded()
             let bitmap = try #require(view.bitmapImageRepForCachingDisplay(in: view.bounds))
             view.cacheDisplay(in: view.bounds, to: bitmap)

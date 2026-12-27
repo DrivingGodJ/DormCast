@@ -3,35 +3,35 @@ import SwiftUI
 
 public struct ReceiveView: View {
     @ObservedObject var vm: AppViewModel
-    let palette: DormCastThemePalette
-    let accent: Color
+    private let accent = Color.accentColor
 
     public var body: some View {
         GeometryReader { geo in
-            let useSingleColumn = geo.size.width < 720
             ScrollView {
-                VStack(spacing: 16) {
+                VStack(alignment: .leading, spacing: 22) {
                     if vm.receiveModeLocked {
                         modeLockedBanner
+                    } else {
+                        discoverySection
+                        Divider()
+                        if vm.isReceiving {
+                            activeReceiverSection(
+                                useSingleColumn: geo.size.width < 750,
+                                rightColumnWidth: min(360, geo.size.width * 0.44)
+                            )
+                        } else {
+                            ContentUnavailableView("未收听", systemImage: "hifispeaker.2",
+                                                   description: Text("加入广播后可查看同步指标并控制播放。"))
+                        }
                     }
-
-                    discoveryAndRoomsCard
-                        .opacity(vm.receiveModeLocked ? 0.52 : 1.0)
-                        .disabled(vm.receiveModeLocked)
-
-                    activeReceiverSection(
-                        useSingleColumn: useSingleColumn,
-                        rightColumnWidth: (geo.size.width - 28) / 2.2
-                    )
-                    .opacity((vm.isReceiving && !vm.receiveModeLocked) ? 1.0 : 0.55)
                 }
+                .frame(maxWidth: 960, alignment: .leading)
+                .padding(26)
                 .frame(maxWidth: .infinity)
-                .padding(6)
                 .onChange(of: vm.receiveModeLocked) { _, locked in
                     if !locked { vm.startDiscoveryIfNeeded() }
                 }
             }
-            .scrollIndicators(.automatic)
         }
     }
 
@@ -45,16 +45,15 @@ public struct ReceiveView: View {
             Button("返回广播") {
                 vm.selectTab(.broadcast)
             }
-            .dormCastGlassButton()
+            .buttonStyle(.bordered)
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
-        .dormCastGlassCard(cornerRadius: 14, tint: .orange)
     }
 
     // MARK: - Live discovery and manual join
 
-    private var discoveryAndRoomsCard: some View {
+    private var discoverySection: some View {
         VStack(alignment: .leading, spacing: 14) {
             HStack {
                 Label("发现广播", systemImage: "bonjour")
@@ -64,12 +63,6 @@ public struct ReceiveView: View {
                     ProgressView()
                         .controlSize(.small)
                 }
-                Button {
-                    vm.refreshDiscovery()
-                } label: {
-                    Label("刷新", systemImage: "arrow.clockwise")
-                }
-                .dormCastGlassButton()
             }
 
             if vm.discoveredHosts.isEmpty {
@@ -77,6 +70,7 @@ public struct ReceiveView: View {
                     .font(.system(size: 12))
                     .foregroundStyle(.secondary)
             } else {
+                Text("发现 \(vm.discoveredHosts.count) 台广播主机").font(.system(size: 12)).foregroundStyle(.secondary)
                 VStack(spacing: 8) {
                     ForEach(vm.discoveredHosts) { host in
                         HStack(spacing: 12) {
@@ -85,7 +79,7 @@ public struct ReceiveView: View {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(host.friendlyName)
                                     .font(.system(size: 14, weight: .semibold))
-                                Text("\(LanInterface.isTailnetIPv4(host.ipAddress) ? "Tailnet" : "局域网") · \(host.ipAddress):\(host.port)")
+                                Text(verbatim: "\(LanInterface.isTailnetIPv4(host.ipAddress) ? "Tailnet" : "局域网") · \(host.ipAuthority)")
                                     .font(.system(size: 11, design: .monospaced))
                                     .foregroundStyle(.secondary)
                             }
@@ -93,10 +87,9 @@ public struct ReceiveView: View {
                             Button("加入") {
                                 Task { await vm.connectToDiscoveredHost(host) }
                             }
-                            .dormCastGlassProminentButton(tint: accent)
+                            .buttonStyle(.bordered)
                         }
-                        .padding(10)
-                        .dormCastGlassCard(cornerRadius: 14, tone: .clear)
+                        .padding(.vertical, 5)
                     }
                 }
             }
@@ -112,11 +105,9 @@ public struct ReceiveView: View {
                     Task { await vm.connectFromManualInput() }
                 }
                 .disabled(vm.manualJoinInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                .dormCastGlassProminentButton(tint: accent)
+                .buttonStyle(.bordered)
             }
         }
-        .padding(20)
-        .dormCastGlassCard(cornerRadius: 14)
     }
 
     // MARK: - Active Receiver Player, Remote Control & Sync Diagnostics
@@ -126,56 +117,33 @@ public struct ReceiveView: View {
         let remoteActive = vm.isReceiving && snap.connected && snap.hostControl.enabled
         let coverSize: CGFloat = useSingleColumn ? 104 : 140
 
-        return DormCastGlassContainer(spacing: 16) {
-            Group {
-                if useSingleColumn {
-                    VStack(spacing: 16) {
-                        receiverPlayerCard(snap: snap, coverSize: coverSize)
-                        receiverDiagnosticsAndControlColumn(snap: snap, remoteActive: remoteActive)
-                    }
-                    .frame(maxWidth: .infinity)
-                } else {
-                    HStack(alignment: .top, spacing: 16) {
-                        receiverPlayerCard(snap: snap, coverSize: coverSize)
-                            .frame(maxWidth: .infinity)
+        return Group {
+            if useSingleColumn {
+                VStack(spacing: 16) {
+                    receiverPlayer(snap: snap, coverSize: coverSize)
+                    receiverDiagnosticsAndControlColumn(snap: snap, remoteActive: remoteActive)
+                }
+                .frame(maxWidth: .infinity)
+            } else {
+                HStack(alignment: .top, spacing: 16) {
+                    receiverPlayer(snap: snap, coverSize: coverSize)
+                        .frame(maxWidth: .infinity)
 
-                        receiverDiagnosticsAndControlColumn(snap: snap, remoteActive: remoteActive)
-                            .frame(width: rightColumnWidth)
-                    }
+                    receiverDiagnosticsAndControlColumn(snap: snap, remoteActive: remoteActive)
+                        .frame(width: rightColumnWidth)
                 }
             }
         }
     }
 
-    private func receiverPlayerCard(snap: ReceiverSnapshot, coverSize: CGFloat) -> some View {
+    private func receiverPlayer(snap: ReceiverSnapshot, coverSize: CGFloat) -> some View {
         VStack(alignment: .leading, spacing: 14) {
             HStack(spacing: 16) {
-                ZStack {
-                    RoundedRectangle(cornerRadius: 16, style: .continuous)
-                        .fill(palette.accentSoft)
-                        .frame(width: coverSize, height: coverSize)
-                        .shadow(color: palette.coverGlow, radius: 16, x: 0, y: 6)
-
-                    if let cover = vm.rxCoverImage {
-                        Image(nsImage: cover)
-                            .resizable()
-                            .scaledToFill()
-                            .frame(width: coverSize, height: coverSize)
-                            .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-                    } else {
-                        Text("◉")
-                            .font(.system(size: 40, weight: .light))
-                            .foregroundStyle(accent.opacity(0.85))
-                    }
-                }
-
+                PlaybackArtwork(cover: vm.rxCoverImage, side: coverSize)
                 VStack(alignment: .leading, spacing: 6) {
                     Text(snap.state)
                         .font(.system(size: 12, weight: .semibold))
                         .foregroundStyle(snap.connected ? accent : .secondary)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 4)
-                        .dormCastGlassCard(cornerRadius: 999, tone: .clear, tint: snap.connected ? accent : nil)
 
                     Text(snap.nowPlaying.title.isEmpty ? (vm.isReceiving ? snap.roomName : "未收听") : snap.nowPlaying.title)
                         .font(.system(size: 20, weight: .semibold))
@@ -204,7 +172,7 @@ public struct ReceiveView: View {
                         .frame(maxWidth: .infinity)
                 }
                 .disabled(!vm.isReceiving)
-                .dormCastGlassProminentButton(tint: accent)
+                .buttonStyle(.bordered)
 
                 Button {
                     Task { await vm.disconnectReceiver() }
@@ -213,7 +181,7 @@ public struct ReceiveView: View {
                         .frame(maxWidth: .infinity)
                 }
                 .disabled(!vm.isReceiving)
-                .dormCastGlassButton(tint: .red)
+                .buttonStyle(.bordered)
             }
 
             HStack {
@@ -261,18 +229,15 @@ public struct ReceiveView: View {
                 Slider(
                     value: Binding(
                         get: { Double(vm.rxHardwareCorrectionMs) },
-                        set: { vm.updateReceiverHardwareCorrection(Int($0.rounded())) }
+                        set: { vm.updateReceiverHardwareCorrection(Int(($0 / 5).rounded()) * 5) }
                     ),
-                    in: 0...1000,
-                    step: 5
+                    in: 0...1000
                 )
                 .tint(accent)
             }
             .disabled(!vm.isReceiving)
         }
-        .padding(20)
         .frame(maxWidth: .infinity)
-        .dormCastGlassCard(cornerRadius: 14)
     }
 
     private func receiverDiagnosticsAndControlColumn(snap: ReceiverSnapshot, remoteActive: Bool) -> some View {
@@ -302,10 +267,9 @@ public struct ReceiveView: View {
                     .foregroundStyle(.secondary)
                     .lineLimit(2)
             }
-            .padding(20)
-            .dormCastGlassCard(cornerRadius: 14)
 
             VStack(alignment: .leading, spacing: 12) {
+                Divider()
                 Label("主机控制", systemImage: "music.note.house")
                     .font(.system(size: 15, weight: .semibold))
 
@@ -345,7 +309,7 @@ public struct ReceiveView: View {
                             .frame(maxWidth: .infinity)
                     }
                     .disabled(!canPrevious)
-                    .dormCastGlassButton()
+                    .buttonStyle(.bordered)
 
                     Button {
                         Task {
@@ -364,7 +328,7 @@ public struct ReceiveView: View {
                         .frame(maxWidth: .infinity)
                     }
                     .disabled(!canPlayPause)
-                    .dormCastGlassButton(tint: accent)
+                    .buttonStyle(.bordered)
 
                     Button {
                         Task { await vm.sendReceiverRemoteControl(.next) }
@@ -375,7 +339,7 @@ public struct ReceiveView: View {
                             .frame(maxWidth: .infinity)
                     }
                     .disabled(!canNext)
-                    .dormCastGlassButton()
+                    .buttonStyle(.bordered)
                 }
 
                 HStack(spacing: 10) {
@@ -385,7 +349,7 @@ public struct ReceiveView: View {
                         Image(systemName: snap.hostControl.volume.muted ? "speaker.slash.fill" : "speaker.wave.2.fill")
                     }
                     .disabled(!remoteActive)
-                    .dormCastGlassButton()
+                    .buttonStyle(.bordered)
 
                     Slider(
                         value: Binding(
@@ -393,7 +357,6 @@ public struct ReceiveView: View {
                             set: { vm.setReceiverRemoteVolumePercent($0, dragging: true) }
                         ),
                         in: 0...100,
-                        step: 1,
                         onEditingChanged: { editing in
                             if !editing {
                                 vm.setReceiverRemoteVolumePercent(vm.rxRemoteVolumePercent, dragging: false)
@@ -414,8 +377,6 @@ public struct ReceiveView: View {
                         .foregroundStyle(.secondary)
                 }
             }
-            .padding(20)
-            .dormCastGlassCard(cornerRadius: 14)
         }
     }
 
@@ -428,7 +389,5 @@ public struct ReceiveView: View {
                 .font(.system(size: 16, weight: .semibold, design: .monospaced))
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(10)
-        .dormCastGlassCard(cornerRadius: 12, tone: .clear)
     }
 }
