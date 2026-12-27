@@ -1,5 +1,5 @@
 #ifndef AppVersion
-  #define AppVersion "0.9.3"
+  #define AppVersion "0.9.4"
 #endif
 #ifndef PayloadDir
   #define PayloadDir "..\artifacts\DormCast-" + AppVersion + "-win-x64"
@@ -49,9 +49,6 @@ Name: "desktopicon"; Description: "创建桌面快捷方式"; GroupDescription: 
 
 [Files]
 Source: "{#PayloadDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
-#ifndef SmokeTest
-Source: "{#PayloadDir}\Drivers\VBCABLE_Driver_Pack46.zip"; DestDir: "{tmp}"; Flags: dontcopy
-#endif
 
 [Icons]
 #ifndef SmokeTest
@@ -70,15 +67,6 @@ const
   VbCableUninstallKey = 'SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\VB:VBCABLE {87459874-1236-4469}';
   VbCableServiceKey = 'SYSTEM\CurrentControlSet\Services\VBAudioVACMME';
 
-var
-  DriverInstalledBySetup: Boolean;
-
-function EscapePowerShellSingleQuotes(const S: String): String;
-begin
-  Result := S;
-  StringChangeEx(Result, '''', '''''', True);
-end;
-
 function IsVirtualCableInstalled(): Boolean;
 var
   UninstallExe: String;
@@ -91,49 +79,12 @@ begin
     Result := Trim(UninstallExe) <> '';
 end;
 
-function GetVbCableUninstallerPath(): String;
-var
-  UninstallExe: String;
-begin
-  Result := '';
-  if RegQueryStringValue(HKLM64, VbCableUninstallKey, 'UninstallString', UninstallExe) then
-  begin
-    UninstallExe := Trim(RemoveQuotes(UninstallExe));
-    if (UninstallExe <> '') and FileExists(UninstallExe) then
-    begin
-      Result := UninstallExe;
-      Exit;
-    end;
-  end;
-  UninstallExe := ExpandConstant('{commonpf64}\VB\CABLE\VBCABLE_Setup_x64.exe');
-  if FileExists(UninstallExe) then
-    Result := UninstallExe;
-end;
-
-function ExtractZipArchive(const ZipPath, DestDir: String): Boolean;
-var
-  PsExe, Params: String;
-  ResultCode: Integer;
-begin
-  Result := False;
-  if not FileExists(ZipPath) then Exit;
-  if DirExists(DestDir) then DelTree(DestDir, True, True, True);
-  ForceDirectories(DestDir);
-  PsExe := ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe');
-  Params := '-NoProfile -ExecutionPolicy Bypass -Command "Expand-Archive -LiteralPath ''' +
-    EscapePowerShellSingleQuotes(ZipPath) + ''' -DestinationPath ''' +
-    EscapePowerShellSingleQuotes(DestDir) + ''' -Force"';
-  if Exec(PsExe, Params, '', SW_HIDE, ewWaitUntilTerminated, ResultCode) then
-    Result := (ResultCode = 0);
-end;
-
 procedure InitializeWizard;
 var
   Page: TWizardPage;
   Guide: TNewStaticText;
 begin
-  DriverInstalledBySetup := False;
-  Page := CreateCustomPage(wpSelectDir, '必需组件：虚拟声卡（VB-CABLE）', '宿舍之音自动使用虚拟声卡采集系统声音并实现多端同步。');
+  Page := CreateCustomPage(wpSelectDir, '虚拟声卡（VB-CABLE）', '使用系统声音同步广播前，请先确认虚拟声卡状态。');
   Guide := TNewStaticText.Create(Page);
   Guide.Parent := Page.Surface;
   Guide.Left := 0;
@@ -143,118 +94,44 @@ begin
   Guide.AutoSize := False;
   Guide.WordWrap := True;
   if IsVirtualCableInstalled() then
-  begin
-    Guide.Caption := '已检测到当前电脑已安装虚拟声卡（VB-CABLE）。' + #13#10#13#10 +
-      '本次安装将自动跳过虚拟声卡安装步骤，直接安装或更新宿舍之音本体。' + #13#10#13#10 +
-      '提示：进入软件后只需选择本机输出设备（扬声器或耳机），虚拟声卡会由软件自动选择。日后卸载宿舍之音时，虚拟声卡也将一并卸载。';
-  end
+    Guide.Caption := '已检测到 VB-CABLE，可直接继续安装或更新宿舍之音。' + #13#10#13#10 +
+      '打开软件后选择实际扬声器或耳机作为本机输出。卸载宿舍之音时可选择是否保留驱动，默认保留。'
   else
-  begin
-    Guide.Caption := '当前电脑尚未安装虚拟声卡（VB-CABLE）。' + #13#10#13#10 +
-      '1. 继续安装时，安装程序将强制要求安装 VB-CABLE 虚拟声卡，并弹出 Windows 管理员授权（UAC）提示。' + #13#10#13#10 +
-      '2. 若取消授权或未能成功安装虚拟声卡，本次安装将自动中止。' + #13#10#13#10 +
-      '3. 安装完成后建议按提示重启电脑；进入软件后只需选择本机输出设备，虚拟声卡由软件自动选择。' + #13#10#13#10 +
-      '4. 日后卸载宿舍之音时，虚拟声卡将随软件本体一并卸载。';
-  end;
-end;
-
-#ifndef SmokeTest
-function PrepareToInstall(var NeedsRestart: Boolean): String;
-var
-  ZipPath, TempDir, SetupExe: String;
-  ErrorCode: Integer;
-begin
-  Result := '';
-  if IsVirtualCableInstalled() then
-    Exit;
-
-  ExtractTemporaryFile('VBCABLE_Driver_Pack46.zip');
-  ZipPath := ExpandConstant('{tmp}\VBCABLE_Driver_Pack46.zip');
-  TempDir := ExpandConstant('{tmp}\vbcable-install');
-  if not ExtractZipArchive(ZipPath, TempDir) then
-  begin
-    Result := '无法解压内置的虚拟声卡安装包（VBCABLE_Driver_Pack46.zip），已中止安装。';
-    Exit;
-  end;
-
-  SetupExe := TempDir + '\VBCABLE_Setup_x64.exe';
-  if not FileExists(SetupExe) then
-  begin
-    Result := '虚拟声卡安装包中缺少 VBCABLE_Setup_x64.exe，已中止安装。';
-    Exit;
-  end;
-
-  ShellExec('runas', SetupExe, '-i -h', TempDir, SW_SHOWNORMAL, ewWaitUntilTerminated, ErrorCode);
-  Sleep(1500);
-
-  if (not IsVirtualCableInstalled()) and (not WizardSilent()) then
-  begin
-    if MsgBox('未能自动完成虚拟声卡（VB-CABLE）安装（可能取消了管理员授权或需要手动确认）。' + #13#10#13#10 +
-      '点击“是”打开官方 VB-CABLE 安装窗口并手动点击 Install Driver；点击“否”中止安装。',
-      mbConfirmation, MB_YESNO) = IDYES then
-    begin
-      ShellExec('runas', SetupExe, '', TempDir, SW_SHOWNORMAL, ewWaitUntilTerminated, ErrorCode);
-      Sleep(1500);
-    end;
-  end;
-
-  DelTree(TempDir, True, True, True);
-
-  if not IsVirtualCableInstalled() then
-  begin
-    Result := '未检测到虚拟声卡（VB-CABLE）安装成功。宿舍之音必须安装虚拟声卡后才能使用，已中止本次安装。';
-    Exit;
-  end;
-
-  DriverInstalledBySetup := True;
-  NeedsRestart := False;
-end;
-
-function NeedRestart(): Boolean;
-begin
-  Result := DriverInstalledBySetup;
+    Guide.Caption := '仅作为接收端使用时，可以直接继续安装。同步广播系统声音时，需另行安装一次随附的 VB-CABLE 官方驱动。' + #13#10#13#10 +
+      '1. 安装完成后，打开宿舍之音，在「高级选项」中选择「安装虚拟声卡」。' + #13#10#13#10 +
+      '2. 在官方驱动窗口点击 Install Driver，按提示重启电脑。' + #13#10#13#10 +
+      '3. 再次打开宿舍之音，选择扬声器或耳机作为本机输出。' + #13#10#13#10 +
+      '驱动原包保存在安装目录的 Drivers 文件夹。卸载时可选择是否保留驱动，默认保留。';
 end;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 var
-  SetupExe, SetupDir, ZipPath, TempDir: String;
-  ErrorCode: Integer;
-  ExtractedTemp: Boolean;
-begin
-  if CurUninstallStep <> usUninstall then Exit;
-  if not IsVirtualCableInstalled() then Exit;
-
-  ExtractedTemp := False;
-  TempDir := ExpandConstant('{tmp}\vbcable-uninstall');
-  SetupExe := GetVbCableUninstallerPath();
-  if (SetupExe = '') or (not FileExists(SetupExe)) then
-  begin
-    ZipPath := ExpandConstant('{app}\Drivers\VBCABLE_Driver_Pack46.zip');
-    if FileExists(ZipPath) and ExtractZipArchive(ZipPath, TempDir) then
-    begin
-      ExtractedTemp := True;
-      SetupExe := TempDir + '\VBCABLE_Setup_x64.exe';
-    end;
-  end;
-
-  if (SetupExe <> '') and FileExists(SetupExe) then
-  begin
-    SetupDir := ExtractFileDir(SetupExe);
-    ShellExec('runas', SetupExe, '-u -h', SetupDir, SW_SHOWNORMAL, ewWaitUntilTerminated, ErrorCode);
-    Sleep(1500);
-    if IsVirtualCableInstalled() and (not UninstallSilent()) then
-    begin
-      if MsgBox('未能自动静默卸载虚拟声卡（VB-CABLE）。' + #13#10#13#10 +
-        '是否打开官方 VB-CABLE 程序手动点击 Remove Driver 完成卸载？',
-        mbConfirmation, MB_YESNO) = IDYES then
-      begin
-        ShellExec('runas', SetupExe, '', SetupDir, SW_SHOWNORMAL, ewWaitUntilTerminated, ErrorCode);
-        Sleep(1000);
-      end;
-    end;
-  end;
-
-  if ExtractedTemp then
-    DelTree(TempDir, True, True, True);
-end;
+  Choice: Integer;
+#ifndef SmokeTest
+  ResultCode: Integer;
+  SetupExe: String;
 #endif
+begin
+  { Only after the user has confirmed an interactive uninstall. }
+  if (CurUninstallStep <> usUninstall) or UninstallSilent() then Exit;
+  if not IsVirtualCableInstalled() then Exit;
+  Choice := TaskDialogMsgBox(
+    '是否保留 VB-CABLE 虚拟声卡？',
+    '其他软件也可能使用这块声卡。卸载驱动会中断相关音频，可能需要重启电脑。',
+    mbConfirmation, MB_YESNO, ['保留驱动（推荐）'#13#10'只卸载宿舍之音',
+     '卸载驱动'#13#10'打开 VB-CABLE，在官方窗口点击 Remove Driver'],
+    IDYES);
+  if Choice <> IDNO then Exit;
+#ifndef SmokeTest
+  { Only elevate the official uninstaller in the system installation directory. }
+  SetupExe := ExpandConstant('{commonpf64}\VB\CABLE\VBCABLE_Setup_x64.exe');
+  if not FileExists(SetupExe) then
+  begin
+    MsgBox('未找到官方卸载程序。请在 Windows「设置 → 应用 → 已安装的应用」中卸载 VB-CABLE。宿舍之音将继续卸载。',
+      mbInformation, MB_OK);
+    Exit;
+  end;
+  if not ShellExec('runas', SetupExe, '', ExtractFileDir(SetupExe), SW_SHOWNORMAL, ewWaitUntilTerminated, ResultCode) then
+    MsgBox('未能启动官方卸载程序，已保留驱动。宿舍之音将继续卸载。', mbInformation, MB_OK);
+#endif
+end;

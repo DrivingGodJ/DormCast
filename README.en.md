@@ -32,7 +32,7 @@
 
 > **Why DormCast?** One night our dorm wanted to listen to music together—setting up speakers was a hassle, and wearing separate headphones felt isolating. So we built DormCast to broadcast live Windows system audio across the local network, turning everyone's phones, tablets, and laptops into one synchronized speaker through an ordinary browser.
 
-**No accounts · No receiver app installation · Local LAN only · No external audio servers.**
+**Listen in a browser on your LAN without an account. Native clients can also join over [Tailscale](docs/GUIDE.en.md#tailscale) when enabled.**
 
 ---
 
@@ -94,8 +94,8 @@
 
 ## Quick Start
 
-1. **Install the latest Release (with automatic VB-CABLE setup)**
-   Download `DormCast-x.y.z-Setup-x64.exe` from [Releases](https://github.com/DrivingGodJ/DormCast/releases/latest) (**Windows 10 22H2 / Windows 11 x64**; self-contained with .NET and WinUI runtimes included). Setup detects whether **VB-CABLE** is already installed: if absent, it requires installing the virtual driver; if already present, it skips driver installation automatically. Uninstalling DormCast also uninstalls VB-CABLE.
+1. **Install DormCast**
+   Download the Windows x64 installer or the Apple Silicon DMG from [Releases](https://github.com/DrivingGodJ/DormCast/releases/latest). On Windows, the installer includes .NET, WinUI and the original VB-CABLE archive. For synchronized system audio, follow the one-time driver guide. Uninstalling DormCast offers to keep the driver by default. On Mac, move DormCast to Applications and grant system audio capture access.
 2. **Pick your physical output device (virtual cable auto-selected)**
    Open DormCast and simply select your physical speakers or headphones; the virtual audio cable is selected automatically. If no virtual cable is detected, broadcasting is blocked and an installation guide is shown.
 3. **Start broadcasting & scan to listen**
@@ -106,7 +106,8 @@
 
 - **Persistent Identity**: Each host derives a stable `.local` hostname and random 256-bit join key, backed up in both `%LOCALAPPDATA%/DormCast/join-identity.json` and `HKCU/Software/DrivingGodJ/DormCast/Identity`. Normal reinstallation or clearing app data preserves the link; reinstalling Windows, changing users, or removing both records generates a new join link.
 - **IPv4 Fallback**: Networks or devices that do not support `.local` mDNS resolution can switch the host display to **IPv4 Compatibility** without disconnecting existing listeners.
-- **Strict LAN Scope**: Binds only to the selected private IPv4 interface with same-subnet filtering, disables external STUN/TURN, encrypts WebRTC audio with DTLS-SRTP, and never uploads audio to external servers (internet access occurs only for the silent startup update check or when manually checking GitHub Releases).
+- **LAN by default.** The server binds the selected private IPv4 address and checks the source subnet. Browser audio uses DTLS-SRTP without external STUN/TURN.
+- **Optional Tailnet.** Windows and Mac hosts can also serve native clients over Tailscale. Enable the extra listener and share its full link with trusted devices. The browser and local discovery stay on the LAN. See the [setup guide](docs/GUIDE.en.md#tailscale).
 
 </details>
 

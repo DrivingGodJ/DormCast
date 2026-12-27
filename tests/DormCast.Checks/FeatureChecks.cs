@@ -19,8 +19,11 @@ static class FeatureChecks
         var migrated = JoinIdentity.Resolve(legacy, null, "machineA");
         Check(migrated.HostName == legacy.HostName && migrated.Token == legacy.Token, "legacy full join link survives migration");
         Check(JoinIdentity.Resolve(null, migrated, "machineA") == migrated, "registry backup recovers a removed application-data identity");
+        Check(migrated.TailnetToken?.Length == 64 && migrated.TailnetToken != migrated.Token, "legacy migration creates a distinct Tailnet token");
+        var repaired = JoinIdentity.Resolve(null, migrated with { TailnetToken = migrated.Token }, "machineA");
+        Check(repaired.Token == migrated.Token && repaired.TailnetToken != migrated.Token, "duplicated Tailnet token is replaced without breaking LAN links");
         var other = JoinIdentity.Resolve(migrated, migrated, "machineB");
-        Check(other.HostName != migrated.HostName && other.Token != migrated.Token, "copied machine profile does not clone another host's join identity");
+        Check(other.HostName != migrated.HostName && other.Token != migrated.Token && other.TailnetToken != migrated.TailnetToken, "copied machine profile does not clone another host's join identity");
         Check(!JoinIdentity.IsValid(new JoinIdentity(null!, null!)), "malformed identity is rejected safely");
         var room = new SyncCoordinator();
         Check(room.GetState(0).TargetMs == 250, "common delay starts at the 250ms minimum");

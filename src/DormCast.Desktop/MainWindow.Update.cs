@@ -203,9 +203,8 @@ public sealed partial class MainWindow
         }
         try
         {
-            var tempDir = Path.Combine(Path.GetTempPath(), "DormCast-VBCABLE");
-            if (Directory.Exists(tempDir)) Directory.Delete(tempDir, true);
-            System.IO.Compression.ZipFile.ExtractToDirectory(zip, tempDir, true);
+            var tempDir = Directory.CreateTempSubdirectory("DormCast-VBCABLE-").FullName;
+            System.IO.Compression.ZipFile.ExtractToDirectory(zip, tempDir);
             var setup = Path.Combine(tempDir, "VBCABLE_Setup_x64.exe");
             if (!File.Exists(setup)) { error = "驱动压缩包缺少 VBCABLE_Setup_x64.exe"; return false; }
             Process.Start(new ProcessStartInfo(setup) { UseShellExecute = true, Verb = "runas", WorkingDirectory = tempDir });
@@ -232,7 +231,7 @@ public sealed partial class MainWindow
                 Title = "未检测到虚拟声卡",
                 Content = Label(
                     "需要安装虚拟声卡 (VB-CABLE) 或在“高级选项”中选择其他采集设备。\n\n" +
-                    "点击“安装虚拟声卡”完成安装后，按提示重启电脑再点击“重新检测”。", 14),
+                    "仅收听可以直接关闭。需要广播时，点击“安装虚拟声卡”，在官方窗口选择 Install Driver 并按提示重启。", 14),
                 PrimaryButtonText = "安装虚拟声卡",
                 SecondaryButtonText = "重新检测",
                 CloseButtonText = "关闭",

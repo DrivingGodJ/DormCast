@@ -253,6 +253,7 @@ public sealed class NativeTimelineReceiver : IAsyncDisposable
             try
             {
                 socket = new ClientWebSocket();
+                socket.Options.Proxy = null;
                 socket.Options.SetRequestHeader("Origin", $"http://{_room.Host}:{_room.Port}");
                 using (var connectTimeout = CancellationTokenSource.CreateLinkedTokenSource(sessionCts.Token))
                 {

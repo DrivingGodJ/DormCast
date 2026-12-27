@@ -11,7 +11,7 @@ namespace DormCast.Networking;
 // Raw WebSocket Opus stream + 48kHz source timestamps for native Desktop / Android receivers.
 // Unlike browser WebRTC peers, native clients manage their own jitter/hardware-clock alignment
 // directly against the shared timeline target without host-side sender hold.
-public sealed class TimelineSession(WebSocket socket, BroadcastServer server) : IClientSession
+public sealed class TimelineSession(WebSocket socket, BroadcastServer server, bool isTailnet = false) : IClientSession
 {
     sealed record ClockPong(double ClientMs, double ReceivedMs);
 
@@ -36,7 +36,8 @@ public sealed class TimelineSession(WebSocket socket, BroadcastServer server) : 
     {
         id = Id,
         name = Name,
-        state = _authenticated ? "原生时间轴" : "authenticating",
+        state = _authenticated ? (isTailnet ? "Tailnet 时间轴" : "原生时间轴") : "authenticating",
+        transport = isTailnet ? "tailnet" : "lan",
         localPreview = false,
         background = false,
         sendDelayMs = 0.0,
@@ -103,7 +104,8 @@ public sealed class TimelineSession(WebSocket socket, BroadcastServer server) : 
             var hello = await ReadAsync(authTimeout.Token).ConfigureAwait(false);
             var isHello = hello.TryGetProperty("type", out var typeProp) && typeProp.ValueKind == JsonValueKind.String && typeProp.GetString() == "hello";
             var token = hello.TryGetProperty("token", out var tokProp) && tokProp.ValueKind == JsonValueKind.String ? tokProp.GetString() : null;
-            if (!isHello || (!string.IsNullOrEmpty(token) && !server.Authenticate(token)))
+            var tokenValid = (!isTailnet && string.IsNullOrEmpty(token)) || server.Authenticate(token, isTailnet);
+            if (!isHello || !tokenValid)
             {
                 await socket.CloseAsync(WebSocketCloseStatus.PolicyViolation, "加入链接无效，请重新扫码", authTimeout.Token).ConfigureAwait(false);
                 return;
@@ -120,7 +122,7 @@ public sealed class TimelineSession(WebSocket socket, BroadcastServer server) : 
                 protocol = "timeline-v1",
                 id = Id,
                 name = server.Options.Name,
-                coverToken = server.JoinToken,
+                coverToken = server.JoinToken(isTailnet),
                 frameMs = server.Options.FrameMs,
                 sampleRate = 48000,
                 channels = 2,

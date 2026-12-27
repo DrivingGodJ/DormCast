@@ -46,6 +46,8 @@ public sealed partial class MainWindow
     readonly TextBlock _speaker = Label("输出设备未连接", 12);
     readonly TextBlock _percent = Label("—", 15);
     readonly TextBlock _virtualStatus = Label("正在检测虚拟声卡…", 13);
+    readonly CheckBox _tailnetEnabled = new() { Content = "启用 Tailnet 跨网接收", IsChecked = false };
+    readonly TextBlock _tailnetStatus = Label("正在检测 Tailscale…", 13);
     readonly StackPanel _clientCards = new() { Spacing = 12 };
     readonly Image _cover = new() { Width = 148, Height = 148, Stretch = Stretch.UniformToFill };
     readonly Image _qr = new() { Width = 164, Height = 164, Stretch = Stretch.Uniform };
@@ -60,9 +62,11 @@ public sealed partial class MainWindow
     readonly ComboBox _nic = new() { Header = "局域网卡", HorizontalAlignment = HorizontalAlignment.Stretch };
     readonly NumberBox _port = new() { Header = "端口", Minimum = 1024, Maximum = 65535, SpinButtonPlacementMode = NumberBoxSpinButtonPlacementMode.Compact };
     readonly Slider _slider = new() { Minimum = 0, Maximum = 100, StepFrequency = 1, IsEnabled = false };
-    readonly RadioButton _joinModeMdns = new() { Content = "固定地址" };
-    readonly RadioButton _joinModeIpv4 = new() { Content = "IPv4" };
-    readonly RadioButtons _joinMode = new() { MaxColumns = 2, IsEnabled = false };
+    readonly RadioButton _joinModeMdns = new() { Content = "固定地址", MinWidth = 0 };
+    readonly RadioButton _joinModeIpv4 = new() { Content = "IPv4", MinWidth = 0 };
+    readonly TextBlock _joinTitle = SectionTitle("扫码加入");
+    readonly RadioButton _joinModeTailnet = new() { Content = "Tailnet", IsEnabled = false, MinWidth = 0 };
+    readonly RadioButtons _joinMode = new() { MaxColumns = 3, IsEnabled = false };
     readonly Button _start = ActionButton("开始广播", true);
     readonly Button _copy = ActionButton("复制链接");
     readonly Button _refresh = ActionButton("刷新网卡与设备");
@@ -166,6 +170,7 @@ public sealed partial class MainWindow
 
         _joinMode.Items.Add(_joinModeMdns);
         _joinMode.Items.Add(_joinModeIpv4);
+        _joinMode.Items.Add(_joinModeTailnet);
         _joinMode.SelectedIndex = 0;
 
         var coverBox = BuildBroadcastPage();
@@ -232,7 +237,7 @@ public sealed partial class MainWindow
 
         // Right column: 扫码加入 card
         AutomationProperties.SetName(_joinMode, "链接模式");
-        var qrHeader = RowSplit(SectionTitle("扫码加入"), _joinMode);
+        var qrHeader = Stack(_joinTitle, _joinMode);
         _copy.HorizontalAlignment = HorizontalAlignment.Stretch;
 
         var downloadButtons = Columns(1, 1);
@@ -242,8 +247,8 @@ public sealed partial class MainWindow
         Cell(downloadButtons, _downloadExe, 1);
 
         var downloadLinks = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 12, HorizontalAlignment = HorizontalAlignment.Center };
-        downloadLinks.Children.Add(WebLink("APK 直链", "https://github.com/DrivingGodJ/DormCast/releases/download/v0.9.3/DormCast-Receiver-0.9.3.apk"));
-        downloadLinks.Children.Add(WebLink("EXE 直链", "https://github.com/DrivingGodJ/DormCast/releases/download/v0.9.3/DormCast-0.9.3-Setup-x64.exe"));
+        downloadLinks.Children.Add(WebLink("APK 直链", "https://github.com/DrivingGodJ/DormCast/releases/download/v0.9.4/DormCast-Receiver-0.9.3.apk"));
+        downloadLinks.Children.Add(WebLink("EXE 直链", "https://github.com/DrivingGodJ/DormCast/releases/download/v0.9.4/DormCast-0.9.4-Setup-x64.exe"));
         downloadLinks.Children.Add(WebLink("全部版本", "https://github.com/DrivingGodJ/DormCast/releases/latest"));
 
         var qrCard = Card(Stack(
@@ -279,6 +284,11 @@ public sealed partial class MainWindow
         Cell(advNetRow, _port, 1);
         Cell(advNetRow, _refresh, 2);
 
+        _tailnetEnabled.VerticalAlignment = VerticalAlignment.Center;
+        _tailnetStatus.HorizontalAlignment = HorizontalAlignment.Right;
+        _tailnetStatus.VerticalAlignment = VerticalAlignment.Center;
+        var advTailnetRow = RowSplit(_tailnetEnabled, _tailnetStatus);
+
         _driverHelp.Visibility = Visibility.Collapsed;
         var virtualRow = RowSplit(_virtualStatus, _driverHelp);
         var detailsHeader = RowSplit(Label("设备与同步详情", 14), _diagnosticsBtn);
@@ -289,7 +299,7 @@ public sealed partial class MainWindow
             IsExpanded = false,
             HorizontalAlignment = HorizontalAlignment.Stretch,
             HorizontalContentAlignment = HorizontalAlignment.Stretch,
-            Content = Stack(advAudioRow, advNetRow, virtualRow, detailsHeader, _clientCards)
+            Content = Stack(advAudioRow, advNetRow, advTailnetRow, virtualRow, detailsHeader, _clientCards)
         };
         _broadcastPageContent.Children.Add(advancedExpander);
 

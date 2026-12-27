@@ -17,6 +17,9 @@ public sealed class BroadcastHost : IAsyncDisposable
     public int ConnectedCount => _server?.ConnectedCount ?? 0;
     public string? JoinUrl => _server?.JoinUrl;
     public string? IpJoinUrl => _server?.IpJoinUrl;
+    public bool TailnetActive => _server?.TailnetActive ?? false;
+    public string? TailnetJoinUrl => _server?.TailnetJoinUrl;
+    public string? TailnetAddress => _server?.Tailnet?.Address.ToString();
     public string AddressStatus => _server?.AddressStatus ?? "尚未广播";
     public bool FixedAddressAvailable => _server?.FixedAddressAvailable ?? false;
     public NowPlayingInfo NowPlaying => _server?.NowPlaying ?? NowPlayingInfo.Empty;
@@ -24,12 +27,14 @@ public sealed class BroadcastHost : IAsyncDisposable
     public string DeviceName => _audio?.DeviceName ?? "开始广播后连接默认输出设备";
     public string CaptureStatus => _audio?.CaptureStatus ?? "尚未采集";
     public double Peak => _audio?.Peak ?? 0;
-    public bool NetworkAvailable => _server?.Interface.IsAvailable() ?? true;
+    public bool LanAvailable => _server?.Interface.IsAvailable() ?? true;
+    public bool TailnetAvailable => _server?.Tailnet?.IsAvailable() ?? true;
+    public bool NetworkAvailable => LanAvailable && TailnetAvailable;
     public Exception? AudioFailure => _audio?.Failure;
     public object[] Clients => _server?.Clients ?? [];
     public SyncState? SyncState => _server?.Synchronization.GetState(_audio!.NowMs);
     public string MonitorStatus => _monitor?.Status ?? "电脑当前仅广播不发声";
-    public async Task StartAsync(BroadcastOptions options, LanInterface nic, IHostController? controller = null)
+    public async Task StartAsync(BroadcastOptions options, LanInterface nic, IHostController? controller = null, TailnetInterface? tailnet = null)
     {
         await _lifecycle.WaitAsync().ConfigureAwait(false);
         try
@@ -49,8 +54,15 @@ public sealed class BroadcastHost : IAsyncDisposable
             }
             options.Validate();
             if (!nic.IsAvailable()) throw new IOException("所选局域网地址已不可用，请刷新网卡列表。");
+            TailnetInterface? resolvedTailnet = null;
+            if (options.TailnetEnabled)
+            {
+                resolvedTailnet = tailnet ?? TailnetInterface.Discover();
+                if (resolvedTailnet == null || !resolvedTailnet.IsAvailable())
+                    throw new IOException("未检测到已启用的 Tailscale 网卡，请先启动 Tailscale 或关闭 Tailnet 开关。");
+            }
             var audio = new AudioEngine(options.FrameMs, capture?.Id) { EncodeLocalMonitor = options.HostPlayback };
-            var server = new BroadcastServer(options, nic, audio, controller);
+            var server = new BroadcastServer(options, nic, audio, controller, resolvedTailnet);
             HostMonitor? monitor = null;
             DefaultAudioRoute? route = null;
             BroadcastVolumeLink? volumeLink = null;
@@ -72,7 +84,9 @@ public sealed class BroadcastHost : IAsyncDisposable
                     }
                 }
                 _audio = audio; _server = server; _monitor = monitor; _route = route; _volumeLink = volumeLink;
-                AppLog.Write($"Broadcast started on {nic.Address}:{options.Port}");
+                AppLog.Write(resolvedTailnet != null
+                    ? $"Broadcast started on {nic.Address}:{options.Port} and Tailnet {resolvedTailnet.Address}:{options.Port}"
+                    : $"Broadcast started on {nic.Address}:{options.Port}");
             }
             catch
             {
@@ -98,7 +112,11 @@ public sealed class BroadcastHost : IAsyncDisposable
     public string Diagnostics() => JsonSerializer.Serialize(new
     {
         version = AppVersion.ToString(), utc = DateTimeOffset.UtcNow, running = Running,
-        endpoint = _server?.BaseUrl, fixedHost = JoinIdentity.Persistent.HostName, fixedAddressAvailable = FixedAddressAvailable, addressStatus = AddressStatus, nowPlaying = NowPlaying, hostControl = HostControl,
+        endpoint = _server?.BaseUrl,
+        tailnetEnabled = _server?.Options.TailnetEnabled ?? false,
+        tailnetActive = TailnetActive,
+        tailnetEndpoint = _server?.TailnetBaseUrl,
+        fixedHost = JoinIdentity.Persistent.HostName, fixedAddressAvailable = FixedAddressAvailable, addressStatus = AddressStatus, nowPlaying = NowPlaying, hostControl = HostControl,
         audio = _audio?.Snapshot(), clients = Clients, synchronization = SyncState, hostPlayback = _monitor?.Snapshot(),
         latencyNote = "RTT / jitter / jitterBuffer are not measured acoustic end-to-end latency."
     }, new JsonSerializerOptions { WriteIndented = true });

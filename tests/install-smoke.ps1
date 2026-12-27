@@ -1,4 +1,4 @@
-﻿param([string]$Version = '0.9.3')
+﻿param([string]$Version = '0.9.4')
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Net.Http
 $workspace = (Resolve-Path -LiteralPath '.').Path
@@ -6,6 +6,8 @@ $installPath = [IO.Path]::GetFullPath((Join-Path $workspace '.research/installer
 if (-not $installPath.StartsWith((Join-Path $workspace '.research') + [IO.Path]::DirectorySeparatorChar, [StringComparison]::OrdinalIgnoreCase)) { throw 'Install test path escaped workspace' }
 $uninstallKey = 'HKCU:/Software/Microsoft/Windows/CurrentVersion/Uninstall/{AD419A2F-126A-41DF-AC7E-D90DD9C98751}_is1'
 if (Test-Path $uninstallKey) { throw 'An existing installed DormCast registration must be preserved' }
+$driverPath = Join-Path $env:ProgramW6432 'VB/CABLE/VBCABLE_Setup_x64.exe'
+$driverBefore = if (Test-Path -LiteralPath $driverPath) { (Get-FileHash -LiteralPath $driverPath).Hash }
 $savedFiles = @{}
 foreach ($name in @('settings.json','join-identity.json')) { $path = Join-Path "$env:LOCALAPPDATA/DormCast" $name; if (Test-Path -LiteralPath $path) { $savedFiles[$path] = (Get-FileHash -LiteralPath $path).Hash } }
 & .tools/innosetup/ISCC.exe /DSmokeTest "/DAppVersion=$Version" "/DPayloadDir=$(Join-Path $workspace "artifacts/DormCast-$Version-win-x64")" scripts/installer.iss | Out-Null
@@ -41,7 +43,9 @@ if (-not (Test-Path -LiteralPath $uninstaller)) { throw 'Standard uninstaller mi
 $uninstall = Start-Process -FilePath $uninstaller -ArgumentList @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART',('/LOG="' + (Join-Path $workspace '.research/uninstall-smoke.log') + '"')) -WindowStyle Hidden -PassThru -Wait
 if ($uninstall.ExitCode -ne 0) { throw 'Uninstall test failed' }
 if (Test-Path -LiteralPath (Join-Path $installPath 'DormCast.exe')) { throw 'Uninstall left the application behind' }
+$driverAfter = if (Test-Path -LiteralPath $driverPath) { (Get-FileHash -LiteralPath $driverPath).Hash }
+if ($driverBefore -ne $driverAfter) { throw 'Silent uninstall changed the shared VB-CABLE setup' }
 $preserved = $true
 foreach ($path in $savedFiles.Keys) { if (-not (Test-Path -LiteralPath $path) -or (Get-FileHash -LiteralPath $path).Hash -ne $savedFiles[$path]) { $preserved = $false } }
-@{version=$Version;installExit=$setup.ExitCode;uninstallExit=$uninstall.ExitCode;requiredDependencies=$true;officialDriverArchiveUnchanged=$true;globalDotnetDisabled=$true;httpAndIosIcon=$true;audioFrames=$diagnostic.audio.frames;existingProfilePreserved=$preserved} | ConvertTo-Json | Set-Content -LiteralPath test-results/winui/installer-checks.json
+@{version=$Version;installExit=$setup.ExitCode;uninstallExit=$uninstall.ExitCode;requiredDependencies=$true;officialDriverArchiveUnchanged=$true;globalDotnetDisabled=$true;httpAndIosIcon=$true;audioFrames=$diagnostic.audio.frames;existingProfilePreserved=$preserved;driverSetupPreserved=($driverBefore -eq $driverAfter)} | ConvertTo-Json | Set-Content -LiteralPath test-results/winui/installer-checks.json
 Get-Content -LiteralPath test-results/winui/installer-checks.json

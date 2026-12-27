@@ -29,6 +29,7 @@ public sealed partial class MainWindow
         if (_exiting) return;
         var dark = _root.ActualTheme == ElementTheme.Dark;
         var text = dark ? ColorHelper.FromArgb(255, 238, 242, 238) : ColorHelper.FromArgb(255, 28, 32, 29);
+        var mutedText = dark ? ColorHelper.FromArgb(200, 200, 208, 202) : ColorHelper.FromArgb(190, 68, 76, 70);
         var accent = _appearance.GetColorValue(UIColorType.Accent);
         var key = $"{dark}:{accent}";
         if (key == _themeKey) return;
@@ -51,7 +52,7 @@ public sealed partial class MainWindow
 
         void Theme(UIElement element)
         {
-            if (element is TextBlock label) label.Foreground = new SolidColorBrush(text);
+            if (element is TextBlock label) label.Foreground = new SolidColorBrush(ReferenceEquals(label, _tailnetStatus) ? mutedText : text);
             if (element is Button button)
             {
                 var isPrimary = ReferenceEquals(button, _start)
@@ -90,6 +91,10 @@ public sealed partial class MainWindow
             else if (element is ScrollViewer scroll && scroll.Content is UIElement scrollChild)
             {
                 Theme(scrollChild);
+            }
+            else if (element is Expander expander && expander.Content is UIElement expanderChild)
+            {
+                Theme(expanderChild);
             }
             else if (element is ContentControl content && content is not Button && content.Content is UIElement child)
             {

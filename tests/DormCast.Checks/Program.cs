@@ -35,6 +35,7 @@ if (args.Contains("--dual-join-check")) { await DualJoinChecks.RunAsync(); retur
 if (args.Contains("--remote-control-check")) { await RemoteControlChecks.RunAsync(); return; }
 if (args.Contains("--cover-theme-check")) { await CoverThemeChecks.RunAsync(); return; }
 if (args.Contains("--timeline-stream-check")) { await TimelineStreamChecks.RunAsync(); return; }
+if (args.Contains("--tailnet-check")) { await TailnetChecks.RunAsync(); return; }
 if (args.Contains("--multi-listener-check")) { await MultiListenerChecks.RunAsync(); return; }
 if (args.Contains("--serve-cover-demo"))
 {
@@ -128,6 +129,7 @@ if (args.Contains("--stimulus"))
 
 var ring = new PcmRing(8);
 await FeatureChecks.RunAsync();
+await TailnetChecks.RunAsync();
 await RemoteControlChecks.RunAsync();
 await CoverThemeChecks.RunAsync();
 if (LanInterface.Discover().Count > 0) await MultiListenerChecks.RunAsync();

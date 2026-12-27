@@ -4,7 +4,11 @@
 
 ## Installation
 
-Requires Windows 10 22H2 or Windows 11 x64. Install `DormCast-0.9.3-Setup-x64.exe` from Releases for the current user. The installer automatically checks for VB-CABLE: if missing, it requires installing the virtual audio driver (with UAC elevation); if already installed, it skips driver setup automatically. Uninstalling DormCast also uninstalls VB-CABLE alongside the app. The portable ZIP also works when fully extracted; copying only the EXE does not. The installer is not code-signed.
+**Windows 10 22H2 or Windows 11 x64** — Install `DormCast-0.9.4-Setup-x64.exe` for the current user. The installer is unsigned. Listening alone requires no virtual driver. The bundled official VB-CABLE setup runs only at your request. Interactive uninstall defaults to keeping it. Select **卸载驱动** and confirm **Remove Driver** in the official utility only if other apps no longer need it. Silent uninstall and updates keep the driver.
+
+**macOS 14+ on Apple Silicon** — Open the DMG and drag DormCast into Applications. The build is ad-hoc signed and has no Apple notarization. Allow system audio capture when prompted. The process tap requires macOS 14.2 or later.
+
+### Windows audio setup
 
 The left side uses a native collapsible Windows 11 navigation rail with three pages: **Broadcast**, **Receive**, and **About**. Windows and Android native clients use the native timeline sync engine for tighter sync and stronger background stability; iOS continues using the browser WebRTC receiver. Broadcast and Receive are mutually exclusive—broadcasting locks the Receive page, and receiving locks the Broadcast page.
 
@@ -18,7 +22,7 @@ The official package is distributed unchanged. Skip this step if VB-CABLE is alr
 
 ## Broadcasting and volume
 
-On the **Broadcast** page, everyday settings stay concise with three options: **Broadcast name**, **Output device** (physical speakers/headphones), and **Allow receiver control**. All other controls (capture device, host computer sound, host hardware latency correction, LAN adapter, port, virtual cable management, device/sync details, and diagnostics export) live inside the collapsible **Advanced Options** expander (collapsed by default). Audio is locked to high-quality 20ms / 256kbps stereo Opus. When capturing a virtual render cable like VB-CABLE, Windows default output is temporarily routed to the virtual cable during broadcast and delayed to your physical speaker when host sound is ON, restoring defaults on stop or recovery. When capturing a Windows input endpoint such as Logitech MIXLINE, DormCast captures it directly without altering Windows default playback devices.
+On the **Broadcast** page, everyday settings stay concise with three options: **Broadcast name**, **Output device** (physical speakers/headphones), and **Allow receiver control**. All other controls (capture device, host computer sound, host hardware latency correction, LAN adapter, port, opt-in Tailnet receiving, virtual cable management, device/sync details, and diagnostics export) live inside the collapsible **Advanced Options** expander (collapsed by default). Audio is locked to high-quality 20ms / 256kbps stereo Opus. When capturing a virtual render cable like VB-CABLE, Windows default output is temporarily routed to the virtual cable during broadcast and delayed to your physical speaker when host sound is ON, restoring defaults on stop or recovery. When capturing a Windows input endpoint such as Logitech MIXLINE, DormCast captures it directly without altering Windows default playback devices.
 
 On the **Receive** page, Windows and Android native receivers discover broadcasts automatically via mDNS with the host's friendly room name and join directly with one click—no QR/token verification or saved-room list needed. Manual `host:port` / `http://host:port` entry and QR scanning are also supported. Browser clients (including iOS) scan the QR code or open the full link; the main button controls local listening while the Host Remote Control panel manages play/pause, track navigation, mute, and host volume. Closing the window hides it to the tray; left-click restores it and the context menu stops or exits.
 
@@ -32,9 +36,17 @@ Each host has a stable `.local` name and random 256-bit join credential. New hos
 
 The `.local` address uses LAN mDNS. Starting in 0.9.1, the publisher directly answers authoritative `A`/`ANY` and QU-flagged queries, encodes non-ASCII room names safely in mDNS TXT records, sends RFC 6762 repeated announcements, and runs an automatic `.local` availability probe on broadcast start. When mDNS is available, the host selects fixed mDNS by default; when multicast is unsupported, UDP 5353 is blocked, or `.local` resolution fails, DormCast automatically switches to IPv4 compatibility and disables (grays out) the fixed mDNS toggle. Changing adapters or IP addresses and restarting re-publishes and re-probes `.local`. For Huawei phones or networks that cannot resolve `.local`, you can also manually choose IPv4 compatibility in the join-method selector: the URL, QR code and copy button all use the literal IPv4 address without hostname resolution. When mDNS is available, both entry points stay active simultaneously, switching the display disconnects nobody, and listeners can mix the two methods in the same broadcast. IPv4 links change when the computer's IP changes, so rescan after changing networks. Keep the same port to preserve the full mDNS URL. Share credential-bearing links only with trusted listeners.
 
-The server binds the chosen private IPv4 address and filters HTTP/WebSocket sources to the same subnet. WebRTC uses that interface with no external STUN/TURN or port mapping. DTLS-SRTP protects audio; the HTTP page and signaling do not use TLS. Use a trusted LAN.
+The LAN listener requires the selected private IPv4 address and same-subnet sources. Browser audio uses DTLS-SRTP without external STUN/TURN. HTTP and WebSocket signaling are unencrypted on the LAN. Use trusted networks.
 
-If the page will not open, check the Wi-Fi network, Windows Private network profile and firewall rules for this EXE's TCP port and WebRTC UDP. Administrators may run the included `firewall.ps1`; it adds program rules only for Private networks and LocalSubnet. If the page opens but audio fails, check UDP, autoplay permission and AP/client isolation. DormCast does not silently alter firewall settings.
+## Tailscale
+
+1. Connect both devices to the same tailnet and allow the host TCP port in your Tailscale policy and firewall. The host still needs a private LAN IPv4 address.
+2. Before starting, turn on **启用 Tailnet 跨网接收** in Advanced Options on Windows, or Settings → Network and port on Mac. It is off by default. On Mac, an anonymous `utun` tunnel must have both Tailscale IPv4 and the [Tailscale IPv6 prefix](https://tailscale.com/docs/concepts/ipv6) on the same interface. Refresh after connecting.
+3. Start broadcasting and choose **Tailnet** in the sharing panel. Scan with the Android receiver or paste the full link including `#join=` into the Windows, Mac or Android app. Share only with trusted peers. If receiver controls are enabled, joined clients can also control playback. Browser WebRTC and discovery remain LAN-only.
+
+The extra listener binds only the Tailscale IPv4 on the same port. It requires a `100.64.0.0/10` source, an exact IP and port in Host, and a separate credential for the native stream and cover. Selecting another QR code leaves all active listeners connected. Losing a bound network stops the broadcast. Reconnect or turn off Tailnet and restart. DormCast sets up no public mapping or relay. Routing and latency depend on Tailscale.
+
+For LAN issues, check the Windows Private profile, the app's TCP port, WebRTC UDP, autoplay and router client isolation. Administrators can run the bundled `firewall.ps1` to allow the program on Private/LocalSubnet. `-AllowTailnet` additionally restricts TCP to the detected Tailscale interface and IP, selected port and `100.64.0.0/10` sources across profiles. Rerun after an IP change. `-Remove` removes this installation's rules. DormCast does not add rules automatically.
 
 ## Synchronization and background playback
 
@@ -52,7 +64,7 @@ Update checks anonymously read the latest stable GitHub Release in `DrivingGodJ/
 
 ## Development and publishing
 
-`dotnet run --project tests/DormCast.Checks -c Release -- --volume-gain-check` reads actual loopback audio and compares encoded network/local amplitudes without changing endpoint volume or defaults. If no audio is playing, add `--stimulus` to play about four seconds of a low-amplitude test signal and capture it through WASAPI. `--feature-checks` runs synchronization, identity, volume-boundary and update checks without playing a test sound.
+`dotnet run --project tests/DormCast.Checks -c Release -- --volume-gain-check` reads actual loopback audio and compares encoded network/local amplitudes without changing endpoint volume or defaults. If no audio is playing, add `--stimulus` to play about four seconds of a low-amplitude test signal and capture it through WASAPI. `--feature-checks` runs synchronization, identity, volume-boundary and update checks, and `--tailnet-check` validates Tailnet CIDR bounds, per-listener policy isolation and live dual-listener behavior, both without playing a test sound.
 
 If GitHub's anonymous API is rate-limited or temporarily unreachable, the app automatically reads `update.json` from the latest stable Release. It uses the same validated version, fixed repository URL, size and SHA-256 fields, with no personal token. The build generates this document after creating the installer; upload it with every Release.
 
@@ -66,4 +78,4 @@ Use .NET SDK 10.0.403 (global.json), the Windows SDK and Inno Setup 7. When not 
 
 The build runs real system-loopback checks, including a short test sound. Individual checks are `dotnet run --project tests/DormCast.Checks -c Release` and `node tests/sync-math-checks.cjs`. A development PC configured with VB-CABLE can also run `dotnet run --project tests/DormCast.Checks -c Release -- --volume-link-check`, which briefly changes and restores endpoint volume/mute. Installer smoke tests use a distinct AppId to preserve existing installations.
 
-For releases, update both project versions, the desktop version/title and installer version; build and verify before committing and tagging. Upload the installer, portable ZIP, source ZIP and SHA256SUMS.txt to the same repository. The updater requires an asset named `DormCast-X.Y.Z-Setup-x64.exe`, a `vX.Y.Z` tag, a public stable Release and GitHub's SHA-256 digest. See [test coverage](TESTING.md) and [third-party notices](../THIRD-PARTY-NOTICES.md).
+Build a release from a clean commit using `./scripts/build.ps1 -UseGitArchive -IncludeMacOS`. Put the matching Apple Silicon DMG and ZIP from the macOS workflow and the current Android APK in `artifacts` first. The Windows installer is the default. Publish the files listed in `SHA256SUMS.txt` and that checksum file on the public stable Release. The Windows updater checks the tag, installer name and GitHub SHA-256 digest. See [test coverage](TESTING.md) and [third-party notices](../THIRD-PARTY-NOTICES.md).

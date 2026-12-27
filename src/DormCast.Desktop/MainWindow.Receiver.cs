@@ -275,13 +275,18 @@ public sealed partial class MainWindow
             _rxSyncDetail.Text = "地址或链接格式无效";
             return;
         }
-        _rxUrlInput.Text = "";
         await ConnectReceiverRoomAsync(room);
     }
 
     async Task ConnectReceiverRoomAsync(SavedReceiverRoom room)
     {
         if (_host.Running || _busy) return;
+        if (System.Net.IPAddress.TryParse(room.Host, out var ip) && TailnetInterface.IsTailnet(ip) && string.IsNullOrEmpty(room.Token))
+        {
+            _rxSyncDetail.Text = "请粘贴主机的完整 Tailnet 链接，包含 #join= 后的密钥";
+            return;
+        }
+        _rxUrlInput.Text = "";
         await DisconnectReceiverAsync();
         if (_host.Running || _busy) return;
 

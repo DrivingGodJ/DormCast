@@ -28,6 +28,7 @@ public sealed partial class MainWindow : Window
     long _lastInput;
     string? _coverRevision;
     AudioDeviceChoice? _virtualCable;
+    TailnetInterface? _tailnetInterface;
     static readonly Version CurrentVersion = NormalizeVersion(typeof(MainWindow).Assembly.GetName().Version);
     static Version NormalizeVersion(Version? v) => v == null ? BroadcastHost.AppVersion : new Version(v.Major, v.Minor, Math.Max(0, v.Build));
 
@@ -55,6 +56,7 @@ public sealed partial class MainWindow : Window
             _hostPlayback.IsChecked = _options.HostPlayback;
             _remoteControl.IsOn = _options.RemoteControlEnabled;
             _hostHardwareCorrection.Value = _options.HostHardwareCorrectionMs;
+            _tailnetEnabled.IsChecked = _options.TailnetEnabled;
         }
         finally { _updatingOutputs = false; }
 
@@ -74,7 +76,14 @@ public sealed partial class MainWindow : Window
 
         _start.Click += async (_, _) => { if (_host.Running) await StopAsync(); else await StartAsync(); };
         _copy.Click += (_, _) => Copy(DisplayedJoinUrl);
-        _joinMode.SelectionChanged += async (_, e) => { if (!_syncingJoinMode && e.AddedItems.Count > 0) await SwitchJoinModeAsync(ReferenceEquals(e.AddedItems[0], _joinModeIpv4)); };
+        _joinMode.SelectionChanged += async (_, e) =>
+        {
+            if (_syncingJoinMode || e.AddedItems.Count == 0) return;
+            var mode = ReferenceEquals(e.AddedItems[0], _joinModeTailnet) ? JoinDisplayMode.Tailnet
+                : ReferenceEquals(e.AddedItems[0], _joinModeIpv4) ? JoinDisplayMode.Ipv4
+                : JoinDisplayMode.Fixed;
+            await SwitchJoinModeAsync(mode);
+        };
         _refresh.Click += async (_, _) => await RefreshNetworkAsync();
         _update.Click += async (_, _) => await CheckUpdateAsync();
         _aboutInstallUpdateBtn.Click += async (_, _) => { if (_pendingUpdate != null) await ShowDiscoveredUpdateAsync(_pendingUpdate); };
@@ -85,6 +94,7 @@ public sealed partial class MainWindow : Window
         _captureDevice.SelectionChanged += (_, _) => OnAudioSelectionChanged();
         _output.SelectionChanged += (_, _) => OnAudioSelectionChanged();
         _hostPlayback.Click += (_, _) => OnAudioSelectionChanged();
+        _tailnetEnabled.Click += (_, _) => OnTailnetToggled();
         _remoteControl.Toggled += (_, _) => OnRemoteControlToggled();
         _hostHardwareCorrection.ValueChanged += (_, args) => OnHostHardwareCorrectionChanged(args.NewValue);
         _name.LostFocus += (_, _) => OnNameChanged();
@@ -159,6 +169,24 @@ public sealed partial class MainWindow : Window
         if (_remoteControl.IsOn == _options.RemoteControlEnabled) return;
         _options = _options with { RemoteControlEnabled = _remoteControl.IsOn };
         TryPersistOptions();
+    }
+
+    void OnTailnetToggled()
+    {
+        if (_updatingOutputs || _host.Running) return;
+        _options = _options with { TailnetEnabled = _tailnetEnabled.IsChecked == true };
+        TryPersistOptions();
+        UpdateTailnetStatus();
+        UpdateModeLockState();
+    }
+
+    void UpdateTailnetStatus()
+    {
+        _tailnetStatus.Text = _tailnetInterface != null
+            ? $"{_tailnetInterface.Name} · {_tailnetInterface.Address}"
+            : _tailnetEnabled.IsChecked == true
+                ? "请连接 Tailscale 后刷新网卡，或关闭此项"
+                : "连接 Tailscale 后刷新网卡";
     }
 
     void OnHostHardwareCorrectionChanged(double value)
@@ -265,6 +293,7 @@ public sealed partial class MainWindow : Window
         _nic.IsEnabled = canEditBroadcast;
         _port.IsEnabled = canEditBroadcast;
         _refresh.IsEnabled = canEditBroadcast;
+        _tailnetEnabled.IsEnabled = canEditBroadcast && (_tailnetInterface != null || _tailnetEnabled.IsChecked == true);
         _driverHelp.IsEnabled = canEditBroadcast;
         SyncJoinModeAvailability();
         _copy.IsEnabled = !broadcastLocked && !_busy && _host.Running;
@@ -318,6 +347,7 @@ public sealed partial class MainWindow : Window
             var snapshot = await Task.Run(() =>
             {
                 var nics = LanInterface.Discover();
+                var tailnet = TailnetInterface.Discover();
                 var renders = AudioDevices.RenderDevices();
                 var inputs = AudioDevices.InputDevices();
                 var captures = AudioDevices.CaptureDevices(renders, inputs);
@@ -326,12 +356,13 @@ public sealed partial class MainWindow : Window
                 var chosenCapture = AudioDevices.ResolveCaptureDevice(preferredCapture, renders, inputs);
                 var physical = AudioDevices.PhysicalOutputDevices(renders);
                 var chosenOutput = AudioDevices.ResolvePhysicalOutput(preferredOutput, renders, defaultId);
-                return new { nics, virtualCable, captures, chosenCapture, physical, chosenOutput };
+                return new { nics, tailnet, virtualCable, captures, chosenCapture, physical, chosenOutput };
             });
 
             _nic.ItemsSource = snapshot.nics;
             _nic.SelectedItem = snapshot.nics.FirstOrDefault(n => n.Address.Equals(selectedNic)) ?? snapshot.nics.FirstOrDefault();
             _network.Text = snapshot.nics.Count == 0 ? "无可用局域网" : $"{(_nic.SelectedItem as LanInterface)?.Address}";
+            _tailnetInterface = snapshot.tailnet;
 
             _virtualCable = snapshot.virtualCable;
             _updatingOutputs = true;
@@ -344,8 +375,10 @@ public sealed partial class MainWindow : Window
                 _hostPlayback.IsChecked = _options.HostPlayback;
                 _remoteControl.IsOn = _options.RemoteControlEnabled;
                 _hostHardwareCorrection.Value = _options.HostHardwareCorrectionMs;
+                _tailnetEnabled.IsChecked = _options.TailnetEnabled;
             }
             finally { _updatingOutputs = false; }
+            UpdateTailnetStatus();
 
             _volume.Configure(snapshot.chosenOutput?.Id);
             if (snapshot.chosenCapture != null)
@@ -423,14 +456,17 @@ public sealed partial class MainWindow : Window
                 RemoteControlEnabled = _remoteControl.IsOn,
                 HostHardwareCorrectionMs = hwCorrection,
                 CaptureDeviceId = chosenCapture.Id,
-                OutputDeviceId = hostSound ? selectedOutputId : _options.OutputDeviceId
+                OutputDeviceId = hostSound ? selectedOutputId : _options.OutputDeviceId,
+                TailnetEnabled = _tailnetEnabled.IsChecked == true
             };
             options.Validate();
             await Task.Run(async () => { options.Save(); await _host.StartAsync(options, nic); });
             _options = options;
+            if (_host.TailnetActive && !string.IsNullOrWhiteSpace(_host.TailnetAddress))
+                _tailnetStatus.Text = $"Tailscale · {_host.TailnetAddress}";
             var fixedOk = _host.FixedAddressAvailable;
-            _useIpv4Join = !fixedOk;
-            SetJoinModeSelection(_useIpv4Join);
+            _joinDisplayMode = fixedOk ? JoinDisplayMode.Fixed : JoinDisplayMode.Ipv4;
+            SetJoinModeSelection(_joinDisplayMode);
             SyncJoinModeAvailability();
             await RefreshJoinAsync();
             _tray.SetBroadcasting(true);
@@ -455,6 +491,10 @@ public sealed partial class MainWindow : Window
         {
             _tray.SetBroadcasting(false);
             _state.Text = "未广播";
+            _network.Text = (_nic.SelectedItem as LanInterface)?.Address.ToString() ?? "无可用局域网";
+            _joinDisplayMode = JoinDisplayMode.Fixed;
+            SetJoinModeSelection(_joinDisplayMode);
+            _joinTitle.Text = "扫码加入";
             _qr.Source = null;
             _url.Text = "";
             SetBusy(false);
@@ -506,25 +546,37 @@ public sealed partial class MainWindow : Window
             }
             if (!_busy && _host.Running)
             {
-                var snapshot = await Task.Run(() => new
+                var snapshot = await Task.Run(() =>
                 {
-                    network = _host.NetworkAvailable,
-                    failure = _host.AudioFailure,
-                    count = _host.ConnectedCount,
-                    sync = _host.SyncState,
-                    address = _host.AddressStatus,
-                    rows = ClientDetail.Read(_host.Clients, _host.SyncState?.PlayoutTargetMs ?? 0)
+                    var network = _host.NetworkAvailable;
+                    var lanAvailable = network || _host.LanAvailable;
+                    var tailnetAvailable = network || _host.TailnetAvailable;
+                    return new
+                    {
+                        network,
+                        lanAvailable,
+                        tailnetAvailable,
+                        tailnetActive = _host.TailnetActive,
+                        tailnetAddress = _host.TailnetAddress,
+                        failure = _host.AudioFailure,
+                        count = _host.ConnectedCount,
+                        sync = _host.SyncState,
+                        address = _host.AddressStatus,
+                        rows = ClientDetail.Read(_host.Clients, _host.SyncState?.PlayoutTargetMs ?? 0)
+                    };
                 });
                 if (!snapshot.network || snapshot.failure != null)
                 {
                     await StopAsync();
-                    _detail.Text = snapshot.failure?.Message ?? "网络已断开";
+                    _detail.Text = snapshot.failure?.Message ?? (snapshot.lanAvailable && !snapshot.tailnetAvailable ? "Tailscale 网络已断开" : "网络已断开");
                 }
                 else
                 {
                     SetText(_listeners, $"{snapshot.count} 台");
                     SetText(_sync, snapshot.count == 0 ? "无延迟（0 设备）" : $"{snapshot.sync?.TargetMs:0} ms");
-                    SetText(_network, snapshot.address);
+                    SetText(_network, snapshot.tailnetActive && !string.IsNullOrWhiteSpace(snapshot.tailnetAddress)
+                        ? $"{snapshot.address} · Tailnet {snapshot.tailnetAddress}"
+                        : snapshot.address);
                     SyncJoinModeAvailability();
                     PresentClients(snapshot.rows);
                 }

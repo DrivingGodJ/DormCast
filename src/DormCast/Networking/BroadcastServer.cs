@@ -1,4 +1,6 @@
 using System.Collections.Concurrent;
+using System.Net;
+using System.Runtime.CompilerServices;
 using System.Security.Cryptography;
 using System.Reflection;
 using System.Text;
@@ -10,12 +12,23 @@ using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.Logging;
 
+[assembly: InternalsVisibleTo("DormCast.Checks")]
+
 namespace DormCast.Networking;
 
-public sealed class BroadcastServer(BroadcastOptions options, LanInterface nic, AudioEngine audio, IHostController? controller = null) : IAsyncDisposable
+public sealed class BroadcastServer(BroadcastOptions options, LanInterface nic, AudioEngine audio, IHostController? controller = null, TailnetInterface? tailnet = null) : IAsyncDisposable
 {
+    internal enum ListenerAccess
+    {
+        Denied,
+        Lan,
+        Tailnet
+    }
+
+    readonly TailnetInterface? _tailnet = ValidateTailnet(tailnet, options.TailnetEnabled);
     readonly JoinIdentity _identity = JoinIdentity.Persistent;
     readonly byte[] _token = Convert.FromHexString(JoinIdentity.Persistent.Token);
+    readonly byte[]? _tailnetToken = tailnet == null ? null : Convert.FromHexString(JoinIdentity.Persistent.TailnetToken!);
     readonly StableAddressPublisher _address = new();
     readonly IHostController _control = controller ?? new HostControlService(options);
     readonly bool _ownsController = controller == null;
@@ -27,6 +40,8 @@ public sealed class BroadcastServer(BroadcastOptions options, LanInterface nic, 
     public BroadcastOptions Options => options;
     public SyncCoordinator Synchronization { get; } = new();
     public LanInterface Interface => nic;
+    public TailnetInterface? Tailnet => _tailnet;
+    public bool TailnetActive => _tailnet != null;
     public double NowMs => audio.NowMs;
     public object AudioSnapshot => audio.Snapshot();
     public int ConnectedCount => _clients.Values.Count(c => c.Connected);
@@ -35,10 +50,67 @@ public sealed class BroadcastServer(BroadcastOptions options, LanInterface nic, 
     public HostControlState HostControl => _control.ControlState;
     public string AddressStatus => _address.Status;
     public bool FixedAddressAvailable => _address.IsAvailable;
-    internal string JoinToken => _identity.Token;
+    internal string JoinToken(bool isTailnet) => isTailnet ? _identity.TailnetToken! : _identity.Token;
     public string BaseUrl => $"http://{nic.Address}:{options.Port}";
     public string JoinUrl => $"http://{_identity.HostName}:{options.Port}/#join={_identity.Token}";
     public string IpJoinUrl => $"{BaseUrl}/#join={_identity.Token}";
+    public string? TailnetBaseUrl => _tailnet == null ? null : $"http://{_tailnet.Address}:{options.Port}";
+    public string? TailnetJoinUrl => _tailnet == null ? null : $"{TailnetBaseUrl}/#join={_identity.TailnetToken}";
+
+    static TailnetInterface? ValidateTailnet(TailnetInterface? value, bool enabled)
+    {
+        if (enabled != (value != null))
+            throw new ArgumentException("请同时启用 Tailnet 并选择可用的 Tailscale 地址。");
+        if (value == null) return null;
+        if (!TailnetInterface.IsTailnet(value.Address))
+            throw new ArgumentException("Tailnet 地址必须位于 100.64.0.0/10 范围内。");
+        var normalized = NormalizeIp(value.Address)!;
+        return ReferenceEquals(normalized, value.Address) ? value : value with { Address = normalized };
+    }
+
+    internal static IPAddress? NormalizeIp(IPAddress? ip) =>
+        ip?.IsIPv4MappedToIPv6 == true ? ip.MapToIPv4() : ip;
+
+    internal static ListenerAccess EvaluateRequestPolicy(
+        IPAddress? localIp,
+        IPAddress? remoteIp,
+        string? host,
+        int? hostPort,
+        string? path,
+        LanInterface lan,
+        string lanHostName,
+        int listenPort,
+        TailnetInterface? tailnet)
+    {
+        var local = NormalizeIp(localIp);
+        var remote = NormalizeIp(remoteIp);
+        if (local == null || remote == null || string.IsNullOrEmpty(host) || hostPort != listenPort)
+            return ListenerAccess.Denied;
+
+        var lanIp = NormalizeIp(lan.Address)!;
+        if (local.Equals(lanIp))
+        {
+            if (!lan.Contains(remote)) return ListenerAccess.Denied;
+            var validLanHost = host.Equals(lanIp.ToString(), StringComparison.Ordinal)
+                || host.Equals(lanHostName, StringComparison.OrdinalIgnoreCase);
+            return validLanHost ? ListenerAccess.Lan : ListenerAccess.Denied;
+        }
+
+        if (tailnet != null)
+        {
+            var tailnetIp = NormalizeIp(tailnet.Address)!;
+            if (local.Equals(tailnetIp))
+            {
+                if (!TailnetInterface.IsTailnet(remote)) return ListenerAccess.Denied;
+                if (!host.Equals(tailnetIp.ToString(), StringComparison.Ordinal)) return ListenerAccess.Denied;
+                return path is "/" or "/index.html" or "/stream" || path?.StartsWith("/cover/", StringComparison.Ordinal) == true
+                    ? ListenerAccess.Tailnet : ListenerAccess.Denied;
+            }
+        }
+
+        return ListenerAccess.Denied;
+    }
+
     public Task<HostControlResult> ControlAsync(string action, float? level, float? delta, bool? muted, double? position = null, CancellationToken ct = default) =>
         _control.ExecuteAsync(action, level, delta, muted, position, ct);
     public void NotifyHostStateChanged(string? excludeSessionId = null)
@@ -46,19 +118,23 @@ public sealed class BroadcastServer(BroadcastOptions options, LanInterface nic, 
         foreach (var client in _clients.Values)
             if (client.Id != excludeSessionId) client.PushHostState();
     }
-    public bool Authenticate(string? value)
+    public bool Authenticate(string? value, bool isTailnet = false)
     {
-        if (value?.Length != 64) return false;
-        try { return CryptographicOperations.FixedTimeEquals(Convert.FromHexString(value), _token); } catch (FormatException) { return false; }
+        var expected = isTailnet ? _tailnetToken : _token;
+        if (expected == null || value?.Length != 64) return false;
+        try { return CryptographicOperations.FixedTimeEquals(Convert.FromHexString(value), expected); } catch (FormatException) { return false; }
     }
     public async Task StartAsync()
     {
         options.Validate();
+        if (_tailnet != null && !_tailnet.IsAvailable())
+            throw new IOException("Tailscale 地址已失效，请刷新网卡后再试。");
         var builder = WebApplication.CreateSlimBuilder(new WebApplicationOptions { Args = [], ContentRootPath = AppContext.BaseDirectory });
         builder.Logging.ClearProviders();
         builder.WebHost.ConfigureKestrel(k =>
         {
             k.Listen(nic.Address, options.Port);
+            if (_tailnet != null) k.Listen(_tailnet.Address, options.Port);
             k.Limits.MaxRequestBodySize = 32768;
             k.Limits.MaxConcurrentConnections = 48;
             k.Limits.RequestHeadersTimeout = TimeSpan.FromSeconds(8);
@@ -76,14 +152,24 @@ public sealed class BroadcastServer(BroadcastOptions options, LanInterface nic, 
     void FanOut(EncodedFrame frame) { foreach (var client in _clients.Values) client.Enqueue(frame); }
     async Task HandleAsync(HttpContext context)
     {
-        var host = context.Request.Host.Host;
-        if (!nic.Contains(context.Connection.RemoteIpAddress) || (host != nic.Address.ToString() && !host.Equals(_identity.HostName, StringComparison.OrdinalIgnoreCase)) || context.Request.Host.Port != options.Port)
+        var access = EvaluateRequestPolicy(
+            context.Connection.LocalIpAddress,
+            context.Connection.RemoteIpAddress,
+            context.Request.Host.Host,
+            context.Request.Host.Port,
+            context.Request.Path.Value,
+            nic,
+            _identity.HostName,
+            options.Port,
+            _tailnet);
+        var isTailnet = access == ListenerAccess.Tailnet;
+        if (access == ListenerAccess.Denied || (isTailnet && context.Request.Host.Value != $"{_tailnet!.Address}:{options.Port}"))
         { context.Response.StatusCode = 403; return; }
         context.Response.Headers["Cache-Control"] = "no-store";
         context.Response.Headers["X-Content-Type-Options"] = "nosniff";
         context.Response.Headers["Referrer-Policy"] = "no-referrer";
         context.Response.Headers["Content-Security-Policy"] = $"default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self' ws://{context.Request.Host}; media-src 'self' blob:; img-src 'self' data: blob:; frame-ancestors 'none'; base-uri 'none'";
-        if (context.Request.Path == "/signal" && context.WebSockets.IsWebSocketRequest)
+        if (access == ListenerAccess.Lan && context.Request.Path == "/signal" && context.WebSockets.IsWebSocketRequest)
         {
             if (_stop.IsCancellationRequested) { context.Response.StatusCode = 503; return; }
             if (context.Request.Headers.Origin != $"http://{context.Request.Host}") { context.Response.StatusCode = 403; return; }
@@ -109,7 +195,7 @@ public sealed class BroadcastServer(BroadcastOptions options, LanInterface nic, 
             try
             {
                 var socket = await context.WebSockets.AcceptWebSocketAsync().ConfigureAwait(false);
-                var session = new TimelineSession(socket, this);
+                var session = new TimelineSession(socket, this, isTailnet);
                 _clients[session.Id] = session;
                 var task = session.RunAsync(_stop.Token); _tasks[session.Id] = task;
                 try { await task.ConfigureAwait(false); }
@@ -122,10 +208,17 @@ public sealed class BroadcastServer(BroadcastOptions options, LanInterface nic, 
         if (context.Request.Path.StartsWithSegments("/cover", out var coverPath))
         {
             var authorization = context.Request.Headers.Authorization.ToString();
-            if (!authorization.StartsWith("Bearer ", StringComparison.Ordinal) || !Authenticate(authorization[7..])) { context.Response.StatusCode = 401; return; }
+            if (!authorization.StartsWith("Bearer ", StringComparison.Ordinal) || !Authenticate(authorization[7..], isTailnet)) { context.Response.StatusCode = 401; return; }
             var cover = _control.Cover(coverPath.Value?.Trim('/') ?? "");
             if (cover == null) { context.Response.StatusCode = 404; return; }
             context.Response.ContentType = cover.ContentType; await context.Response.Body.WriteAsync(cover.Bytes, context.RequestAborted).ConfigureAwait(false); return;
+        }
+        if (isTailnet)
+        {
+            if (context.Request.Path == "/stream") { context.Response.StatusCode = 400; return; }
+            context.Response.ContentType = "text/plain; charset=utf-8";
+            await context.Response.WriteAsync("请用宿舍之音客户端扫码或粘贴完整链接。浏览器收听请使用局域网地址。", context.RequestAborted).ConfigureAwait(false);
+            return;
         }
         var (file, mime) = context.Request.Path.Value switch
         {

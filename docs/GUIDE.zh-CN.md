@@ -4,7 +4,11 @@
 
 ## 安装与首次使用
 
-支持 Windows 10 22H2 / Windows 11 x64。下载 Release 中 `DormCast-0.9.3-Setup-x64.exe` 安装到当前用户。安装程序会自动检测 VB-CABLE 虚拟声卡：未安装时将强制安装（需要管理员授权），已安装则自动跳过；卸载软件时虚拟声卡会一并卸载。便携 ZIP 需完整解压后运行。安装包尚未购买代码签名证书。
+**Windows 10 22H2 / Windows 11 x64** 下载 `DormCast-0.9.4-Setup-x64.exe` 安装到当前用户。安装包未签名。只收听无需安装虚拟声卡。VB-CABLE 官方原包随软件提供，按需单独安装。卸载时默认保留驱动，如确认其他软件不再使用，可选「卸载驱动」并在官方窗口点击 Remove Driver。静默卸载及更新会保留驱动。
+
+**macOS 14 及以上的 Apple Silicon 电脑** 打开 DMG，拖入「应用程序」，按提示授权录制系统音频。应用使用本地签名，未经 Apple 公证。进程音频捕获需要 macOS 14.2 或更高版本。
+
+### Windows 音频设置
 
 左侧采用原生 Windows 11 可折叠侧边栏，提供三个页面：**广播**、**接收**、**关于**。安卓手机与 Windows 电脑推荐使用专用客户端的原生时间轴引擎（延迟更低、息屏更稳），iOS 继续使用浏览器收听。广播与接收互斥：广播期间接收页锁定，接收期间广播页锁定。
 
@@ -18,7 +22,7 @@
 
 ## 广播、加入和音量
 
-在**广播**页，常规设置保留三项核心选项：**广播名称**、**输出设备**（物理扬声器/耳机）和**允许接收端控制**。其余选项（采集设备、电脑本机发声、主机硬件延迟校正、局域网卡、端口、虚拟声卡管理、设备与同步详情与诊断导出）收纳在可折叠的「高级选项」中（默认收起）。音频固定为 20ms · 256kbps 立体声 Opus。选择 VB-CABLE 时，广播期间临时将默认输出切到虚拟声卡并在本机发声开启时延迟输出到物理扬声器，停止或恢复时还原默认路由；选择 Logitech MIXLINE 等系统输入端点时直接采集输入流，不改动系统默认播放设备。
+在**广播**页，常规设置保留三项核心选项：**广播名称**、**输出设备**（物理扬声器/耳机）和**允许接收端控制**。其余选项（采集设备、电脑本机发声、主机硬件延迟校正、局域网卡、端口、启用 Tailnet 跨网接收、虚拟声卡管理、设备与同步详情与诊断导出）收纳在可折叠的「高级选项」中（默认收起）。音频固定为 20ms · 256kbps 立体声 Opus。选择 VB-CABLE 时，广播期间临时将默认输出切到虚拟声卡并在本机发声开启时延迟输出到物理扬声器，停止或恢复时还原默认路由；选择 Logitech MIXLINE 等系统输入端点时直接采集输入流，不改动系统默认播放设备。
 
 在**接收**页，同一局域网内的 Windows / Android 接收端会自动通过 mDNS 发现广播并显示房间名称，点击「加入」即可免密直连，无需扫码或保存历史房间；也支持直接输入 `host:port` / `http://host:port` 或扫码加入。浏览器端（含 iOS）扫描二维码或打开完整链接收听，主按钮控制本机收听/暂停，下方「主机遥控」栏可控制主机播放、切歌、静音与音量。关闭窗口隐藏到托盘，托盘左键恢复，右键停止或退出。
 
@@ -32,9 +36,17 @@
 
 `.local` 依赖局域网 mDNS；0.9.1 重写发布算法以直接权威应答 `A`/`ANY` 与 QU 单播位查询、采用纯 ASCII 安全的房间名 TXT 编码（修复中文房名导致 mDNS 发布失败的问题）并发送 RFC 6762 重复宣告。开始广播时会自动执行 `.local` 可用性自检：可用时默认展示“mDNS 固定”；若网卡不支持组播、防火墙拦截 UDP 5353 或系统 DNS/代理劫持导致 `.local` 不可用，则自动切换到“IPv4 兼容”并将“mDNS 固定”选项置灰禁用。网卡、IP 变化后重新广播会重新发布并重新检测。华为等手机或禁用组播的网络也可手动在“接入方式”选择“IPv4 兼容”：网址、二维码与“复制当前链接”一起切换到数字 IPv4，不需要主机名解析。两个入口在 mDNS 可用时始终同时有效，切换展示不会停止另一种入口或断开已有听众，两种方式可混合加入同一场广播。IPv4 链接会随电脑 IP 改变，换网后请重新扫码；端口保持相同才能保持完整 mDNS 固定网址。请只把含密钥的完整链接分享给可信听众。
 
-默认绑定所选私网 IPv4，HTTP/WebSocket 只接受同子网来源，WebRTC 使用该网卡并禁用外部 STUN/TURN。不创建公网映射。音频使用 DTLS-SRTP；HTTP 页面/信令没有 TLS，适合可信局域网。
+局域网入口只绑定所选私网 IPv4，校验同子网来源。浏览器音频使用 DTLS-SRTP，无需外部 STUN/TURN。局域网 HTTP 页面和 WebSocket 信令未启用 TLS，请使用可信网络。
 
-页面打不开时，先确认同一 Wi-Fi、Windows 网络为专用网络、防火墙放行该 EXE 的服务 TCP 端口及 WebRTC UDP；管理员可运行附带 `firewall.ps1`，它仅为专用网络 LocalSubnet 添加程序规则。页面打开但无声时检查 UDP、浏览器播放许可和路由器 AP/客户端隔离。程序不会自动改变防火墙设置。
+## Tailscale
+
+1. 两端连接同一 Tailnet，在 Tailscale 访问策略和主机防火墙中允许广播 TCP 端口。主机仍需可用的局域网私有 IPv4 地址。
+2. 开始广播前，在 Windows「高级选项」或 Mac「设置 → 局域网与端口」打开「启用 Tailnet 跨网接收」。默认关闭。Mac 的 `utun` 隧道须在同一网卡上同时具有 Tailscale IPv4 和 [Tailscale IPv6 前缀](https://tailscale.com/docs/concepts/ipv6)。连接后刷新网卡。
+3. 开始广播，选择「Tailnet」。使用安卓客户端扫码，或在 Windows、Mac、安卓客户端粘贴包含 `#join=` 的完整链接。请只分享给可信设备。若开启了「允许接收端控制」，接收端也可遥控播放。浏览器和自动发现仍限局域网。
+
+额外监听只绑定 Tailscale IPv4 的同一端口，校验 `100.64.0.0/10` 来源及完全匹配的 IP 和端口。原生音频和封面均使用独立于局域网的密钥。切换二维码不影响任何已连接设备。绑定网卡失效时广播停止，重新连接或关闭跨网选项后再开始。宿舍之音不创建公网映射或自建中继，实际路径和延迟取决于 Tailscale。
+
+局域网页面打不开时，检查 Wi-Fi、Windows 专用网络、防火墙 TCP 端口、WebRTC UDP、浏览器播放许可和路由器 AP 隔离。管理员可运行随附的 `firewall.ps1`，默认只放行专用网络的 LocalSubnet。加 `-AllowTailnet` 会额外允许指定 TCP 端口，只匹配检测到的 Tailscale 网卡、该机 Tailscale IP 和来自 `100.64.0.0/10` 的连接，适用于该网卡的各种网络配置文件。地址变更后重新运行，`-Remove` 移除本安装的规则。程序不会自动修改防火墙。
 
 ## 同步与后台播放
 
@@ -52,7 +64,7 @@
 
 ## 开发和发布
 
-`dotnet run --project tests/DormCast.Checks -c Release -- --volume-gain-check` 只读采集当前实际音频，比较网络与主机本地编码后的幅度比，不改音量或默认设备。没有音频时可加 `--stimulus`，会真实播放约 4 秒低幅测试音，再经 WASAPI 回采验证。`--feature-checks` 可单独运行同步、身份、音量边界与更新检查，不播放测试音。
+`dotnet run --project tests/DormCast.Checks -c Release -- --volume-gain-check` 只读采集当前实际音频，比较网络与主机本地编码后的幅度比，不改音量或默认设备。没有音频时可加 `--stimulus`，会真实播放约 4 秒低幅测试音，再经 WASAPI 回采验证。`--feature-checks` 可单独运行同步、身份、音量边界与更新检查，`--tailnet-check` 可单独运行 Tailnet 地址边界、监听隔离与实时双监听验证，两者均不播放测试音。
 
 GitHub 匿名 API 被限流或暂时不可达时，软件会自动读取最新正式 Release 中的 `update.json`。该文件采用相同的版本、固定仓库下载地址、大小及 SHA-256 校验字段，用户无需配置 GitHub 令牌。构建脚本会在安装包生成后自动生成它，每次发布必须一并上传。
 
@@ -66,4 +78,4 @@ Windows 需要 .NET SDK 10.0.403（见 global.json）、Windows SDK 与 Inno Set
 
 构建会执行真实系统音频回环检查，请在允许短暂测试音的环境运行。独立复核可用 `dotnet run --project tests/DormCast.Checks -c Release` 与 `node tests/sync-math-checks.cjs`。已配置 VB-CABLE 的开发电脑可额外运行 `dotnet run --project tests/DormCast.Checks -c Release -- --volume-link-check`，会暂时改变并恢复端点音量/静音。安装测试使用单独 AppId，避免覆盖开发者已有安装。
 
-发布前更新两份项目版本、桌面版本/标题和安装器版本，构建、验证后提交并打标签，在同一仓库 Release 上传安装包、便携包、源码和 SHA256SUMS.txt。检查更新要求资产名 `DormCast-X.Y.Z-Setup-x64.exe`、标签 `vX.Y.Z`、正式公开 Release 和 GitHub SHA-256 digest。详见 [测试范围](TESTING.md) 与 [第三方许可](../THIRD-PARTY-NOTICES.md)。
+正式发布时将 macOS 工作流生成的同版本 DMG、ZIP 和当前安卓 APK 放进 `artifacts`，在已提交的干净工作区运行 `./scripts/build.ps1 -UseGitArchive -IncludeMacOS`。Windows 默认只生成安装包。将 `SHA256SUMS.txt` 及其中列出的文件上传至同一公开正式 Release。Windows 更新会校验标签、安装包名称及 GitHub SHA-256 摘要。详见[测试范围](TESTING.md)与[第三方许可](../THIRD-PARTY-NOTICES.md)。

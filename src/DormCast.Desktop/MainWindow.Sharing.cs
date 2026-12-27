@@ -4,15 +4,23 @@ namespace DormCast.Desktop;
 
 public sealed partial class MainWindow
 {
-    // Both server addresses stay active; this selection controls only presentation.
-    bool _useIpv4Join;
-    bool _syncingJoinMode;
-    string? DisplayedJoinUrl => _useIpv4Join ? _host.IpJoinUrl : _host.JoinUrl;
+    enum JoinDisplayMode { Fixed, Ipv4, Tailnet }
 
-    void SetJoinModeSelection(bool useIpv4)
+    // Active server addresses stay live simultaneously; this selection controls only presentation.
+    JoinDisplayMode _joinDisplayMode = JoinDisplayMode.Fixed;
+    bool _syncingJoinMode;
+    string? DisplayedJoinUrl => _joinDisplayMode switch
+    {
+        JoinDisplayMode.Fixed => _host.JoinUrl,
+        JoinDisplayMode.Ipv4 => _host.IpJoinUrl,
+        JoinDisplayMode.Tailnet => _host.TailnetJoinUrl,
+        _ => _host.JoinUrl
+    };
+
+    void SetJoinModeSelection(JoinDisplayMode mode)
     {
         _syncingJoinMode = true;
-        try { _joinMode.SelectedIndex = useIpv4 ? 1 : 0; }
+        try { _joinMode.SelectedIndex = (int)mode; }
         finally { _syncingJoinMode = false; }
     }
 
@@ -23,25 +31,40 @@ public sealed partial class MainWindow
             _joinMode.IsEnabled = false;
             _joinModeMdns.IsEnabled = false;
             _joinModeIpv4.IsEnabled = false;
+            _joinModeTailnet.IsEnabled = false;
             return;
         }
 
         var fixedOk = _host.FixedAddressAvailable;
+        var tailnetOk = _host.TailnetActive;
         _joinMode.IsEnabled = true;
         _joinModeIpv4.IsEnabled = true;
-        if (!fixedOk && !_useIpv4Join)
+        if (fixedOk) _joinModeMdns.IsEnabled = true;
+        if (tailnetOk) _joinModeTailnet.IsEnabled = true;
+
+        if (_joinDisplayMode == JoinDisplayMode.Fixed && !fixedOk)
         {
-            _useIpv4Join = true;
-            SetJoinModeSelection(useIpv4: true);
+            _joinDisplayMode = JoinDisplayMode.Ipv4;
+            SetJoinModeSelection(_joinDisplayMode);
             _detail.Text = "固定地址不可用，已自动切换 IPv4";
             _ = RefreshJoinSafeAsync();
         }
+        else if (_joinDisplayMode == JoinDisplayMode.Tailnet && !tailnetOk)
+        {
+            _joinDisplayMode = fixedOk ? JoinDisplayMode.Fixed : JoinDisplayMode.Ipv4;
+            SetJoinModeSelection(_joinDisplayMode);
+            _ = RefreshJoinSafeAsync();
+        }
+
         _joinModeMdns.IsEnabled = fixedOk;
+        _joinModeTailnet.IsEnabled = tailnetOk;
     }
 
     async Task RefreshJoinAsync()
     {
         var url = DisplayedJoinUrl;
+        _joinTitle.Text = _joinDisplayMode == JoinDisplayMode.Tailnet
+            ? "仅限客户端 · 扫码或粘贴完整链接" : "扫码加入";
         _url.Text = url ?? "";
         _qr.Source = null;
         if (url == null) return;
@@ -58,16 +81,23 @@ public sealed partial class MainWindow
         catch (Exception ex) { _detail.Text = "二维码更新失败"; DormCast.Hosting.AppLog.Write("Join QR update", ex); }
     }
 
-    async Task SwitchJoinModeAsync(bool useIpv4)
+    async Task SwitchJoinModeAsync(JoinDisplayMode mode)
     {
-        if (!useIpv4 && !_host.FixedAddressAvailable)
+        if (mode == JoinDisplayMode.Fixed && !_host.FixedAddressAvailable)
         {
-            _useIpv4Join = true;
-            SetJoinModeSelection(useIpv4: true);
+            if (_joinDisplayMode == JoinDisplayMode.Fixed) _joinDisplayMode = JoinDisplayMode.Ipv4;
+            SetJoinModeSelection(_joinDisplayMode);
+            return;
+        }
+        if (mode == JoinDisplayMode.Tailnet && !_host.TailnetActive)
+        {
+            if (_joinDisplayMode == JoinDisplayMode.Tailnet)
+                _joinDisplayMode = _host.FixedAddressAvailable ? JoinDisplayMode.Fixed : JoinDisplayMode.Ipv4;
+            SetJoinModeSelection(_joinDisplayMode);
             return;
         }
         // SelectionChanged can precede SelectedIndex updating. Use its AddedItems value.
-        _useIpv4Join = useIpv4;
+        _joinDisplayMode = mode;
         if (!_host.Running || _busy) return;
         await RefreshJoinSafeAsync();
     }

@@ -1,3 +1,4 @@
+param([switch]$UseGitArchive)
 $ErrorActionPreference='Stop'
 Add-Type -AssemblyName System.IO.Compression
 Add-Type -AssemblyName System.IO.Compression.FileSystem
@@ -6,6 +7,12 @@ $projectRoot = Split-Path -Parent $PSScriptRoot
 $version = [string]$project.Project.PropertyGroup.Version
 $zipPath=Join-Path $projectRoot "artifacts/DormCast-$version-source.zip"
 New-Item -ItemType Directory -Force (Split-Path -Parent $zipPath) | Out-Null
+if ($UseGitArchive) {
+    # Releases must preserve the macOS symlinks, scripts, Android and CI files from the exact commit.
+    & git -C $projectRoot archive --format=zip --prefix=DormCast-source/ -o $zipPath HEAD
+    if ($LASTEXITCODE -ne 0) { throw 'Git source archive failed.' }
+    return
+}
 $files=@()
 foreach($dir in @('src','tests','scripts','docs','licenses')) {
     $files += Get-ChildItem -LiteralPath (Join-Path $projectRoot $dir) -File -Recurse -Force | Where-Object { $_.FullName -notmatch '[\\/](bin|obj|evidence[^\\/]*)[\\/]' -and $_.Name -notmatch '^(winui-|sync-|features-)?test-report\.md$' }

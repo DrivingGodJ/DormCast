@@ -32,7 +32,7 @@
 
 > **项目的由来**：那天寝室想一起听歌，但搬音响太麻烦、各戴耳机又太孤单——干脆把 Windows 正在播放的系统声音实时广播到同一局域网，让手机、平板、电脑打开浏览器，连成一台同步音响。
 
-**无需账号 · 无需安装接收端 App · 声音留在局域网 · 无外部音频服务器。**
+**局域网内打开浏览器即可收听，无需注册账号。需要跨网时，可为原生客户端开启 [Tailscale 接收](docs/GUIDE.zh-CN.md#tailscale)。**
 
 ---
 
@@ -94,8 +94,8 @@
 
 ## 三步开始广播
 
-1. **安装最新版 Release（自动部署虚拟声卡）**
-   前往 [Releases](https://github.com/DrivingGodJ/DormCast/releases/latest) 下载 `DormCast-x.y.z-Setup-x64.exe`（支持 **Windows 10 22H2 / Windows 11 x64**，已内置 .NET 与 WinUI 运行时）。安装过程会检测是否已安装 **VB-CABLE 虚拟声卡**：未安装时强制要求安装，已安装则自动跳过；卸载软件时虚拟声卡也会随本体一并卸载。
+1. **安装宿舍之音**
+   在 [Releases](https://github.com/DrivingGodJ/DormCast/releases/latest) 下载 Windows x64 安装包或 Apple Silicon 版 DMG。Windows 版已附带 .NET、WinUI 及 VB-CABLE 官方原包。同步广播系统声音时，按引导首次安装一次驱动即可。卸载软件时可选择是否保留驱动，默认保留。Mac 版拖入「应用程序」并按提示允许系统音频录制。
 2. **选择本机输出设备（虚拟声卡自动选择）**
    打开宿舍之音，只需选择本机实际扬声器或耳机作为输出设备，虚拟声卡由软件自动选择；若检测到尚未安装虚拟声卡，广播按钮会锁定并弹出安装指引。
 3. **点击「开始广播」，室友扫码即听**
@@ -106,7 +106,8 @@
 
 - **持久身份与备份**：固定链接包含每台主机的稳定 `.local` 主机名与随机 256-bit 加入密钥，同时备份于 `%LOCALAPPDATA%/DormCast/join-identity.json` 与当前用户注册表 `HKCU/Software/DrivingGodJ/DormCast/Identity`。普通重装或清理应用数据后均可自动恢复；重装 Windows、切换用户或主动删除两份记录会生成新的加入链接。
 - **兼容性兜底**：部分路由器或机型不支持 `.local` mDNS 解析，直接在主机端切换 **「IPv4 兼容」** 展示数字 IP 与二维码即可，不影响已连接听众。
-- **纯局域网边界**：仅绑定所选私网 IPv4 并校验同子网来源，WebRTC 禁用外部 STUN/TURN 且音频走 DTLS-SRTP；不创建公网映射、不上传音频到外部服务器（仅在启动后台静默检查更新或用户点击「检查更新」时访问 GitHub Release）。
+- **默认使用局域网。** 只绑定所选私网 IPv4，校验同子网来源。浏览器音频使用 DTLS-SRTP，无需外部 STUN/TURN。
+- **可选跨网收听。** Windows 和 Mac 主机可另行开启 Tailscale 入口，向可信设备分享专属链接。跨网请用原生客户端，浏览器与自动发现仍限局域网。[查看设置步骤](docs/GUIDE.zh-CN.md#tailscale)
 
 </details>
 

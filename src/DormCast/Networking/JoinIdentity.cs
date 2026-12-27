@@ -6,7 +6,7 @@ using Microsoft.Win32;
 
 namespace DormCast.Networking;
 
-public sealed record JoinIdentity(string HostName, string Token, string? MachineFingerprint = null)
+public sealed record JoinIdentity(string HostName, string Token, string? MachineFingerprint = null, string? TailnetToken = null)
 {
     const string BackupKey = @"Software\DrivingGodJ\DormCast\Identity";
     static readonly Lazy<JoinIdentity> Current = new(Load);
@@ -18,7 +18,14 @@ public sealed record JoinIdentity(string HostName, string Token, string? Machine
         bool Own(JoinIdentity? value) => IsValid(value) && (value!.MachineFingerprint == null || value.MachineFingerprint == fingerprint);
         // A registry backup survives a cleaned application-data directory. Legacy links stay valid.
         var recovered = Own(backup) ? backup : Own(file) ? file : null;
-        return recovered is not null ? recovered with { MachineFingerprint = fingerprint } : new JoinIdentity($"dormcast-{fingerprint[..16]}.local", Convert.ToHexString(RandomNumberGenerator.GetBytes(32)).ToLowerInvariant(), fingerprint);
+        static string NewToken() => Convert.ToHexString(RandomNumberGenerator.GetBytes(32)).ToLowerInvariant();
+        var identity = recovered ?? new JoinIdentity($"dormcast-{fingerprint[..16]}.local", NewToken());
+        // A LAN receiver can join without a token and receives its own cover credential.
+        // Never let that credential grant access to the Tailnet stream.
+        var tailnet = identity.TailnetToken;
+        if (tailnet == identity.Token || !Regex.IsMatch(tailnet ?? "", @"\A[a-f0-9]{64}\z"))
+            tailnet = NewToken();
+        return identity with { MachineFingerprint = fingerprint, TailnetToken = tailnet };
     }
     static JoinIdentity? Parse(string? text) { try { return text == null ? null : JsonSerializer.Deserialize<JoinIdentity>(text); } catch (JsonException) { return null; } }
     static JoinIdentity Load()
