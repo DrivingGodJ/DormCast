@@ -86,6 +86,8 @@ class NativeTimelinePlayer(
     private val prefs = context.getSharedPreferences("dormcast_native_rx", Context.MODE_PRIVATE)
     private val token: String = RoomStore.extractToken(room.joinUrl).orEmpty()
     private val httpClient = OkHttpClient.Builder()
+        .proxy(java.net.Proxy.NO_PROXY)
+        .followRedirects(false)
         .connectTimeout(5, TimeUnit.SECONDS)
         .readTimeout(0, TimeUnit.MILLISECONDS)
         .pingInterval(15, TimeUnit.SECONDS)

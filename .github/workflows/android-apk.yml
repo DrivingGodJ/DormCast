@@ -3,7 +3,7 @@ name: Build Android Receiver APK
 on:
   workflow_dispatch:
   push:
-    branches: [ main ]
+    branches: [ main, 'codex/**' ]
     paths:
       - 'android/**'
       - '.github/workflows/android-apk.yml'
@@ -28,12 +28,13 @@ jobs:
 
       - name: Build Android Receiver APK
         working-directory: android
-        run: gradle assembleRelease --no-daemon
+        run: gradle testDebugUnitTest assembleRelease --no-daemon
 
       - name: Rename APK with version
         run: |
           VERSION=$(grep -oP 'versionName\s*=\s*"\K[^"]+' android/app/build.gradle.kts)
           cp android/app/build/outputs/apk/release/app-release.apk "DormCast-Receiver-${VERSION}.apk"
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --print-certs "DormCast-Receiver-${VERSION}.apk"
           sha256sum "DormCast-Receiver-${VERSION}.apk"
 
       - name: Upload APK artifact

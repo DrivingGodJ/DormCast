@@ -209,6 +209,7 @@ class MainActivity : AppCompatActivity() {
 
         btnBatteryOptimize.setOnClickListener { requestIgnoreBatteryOptimization() }
 
+        inputJoinUrl.isSaveEnabled = false
         discovery = LanDiscovery(this) { hosts ->
             discoveredHosts = hosts
             renderDiscoveredHosts()
@@ -440,7 +441,7 @@ class MainActivity : AppCompatActivity() {
     private fun refreshLanDiscovery() {
         discoveredHosts = emptyList()
         discoveredList.removeAllViews()
-        discoveredHint.text = "正在扫描局域网广播…"
+        discoveredHint.text = "正在搜索局域网和 Tailnet 广播…"
         discovery.stop()
         discovery.start()
     }
@@ -448,10 +449,10 @@ class MainActivity : AppCompatActivity() {
     private fun renderDiscoveredHosts() {
         discoveredList.removeAllViews()
         if (discoveredHosts.isEmpty()) {
-            discoveredHint.text = "暂未发现主机，请确认电脑已开始广播且在同一 Wi-Fi"
+            discoveredHint.text = "正在自动搜索，请检查局域网或 Tailscale 连接"
             return
         }
-        discoveredHint.text = "发现 ${discoveredHosts.size} 个局域网广播，点击直接加入"
+        discoveredHint.text = "发现 ${discoveredHosts.size} 个广播，点击直接加入"
 
         for (h in discoveredHosts) {
             val card = LinearLayout(this).apply {
@@ -477,7 +478,7 @@ class MainActivity : AppCompatActivity() {
                 textSize = 15f
             })
             infoCol.addView(TextView(this).apply {
-                text = "${h.hostAddress}:${h.port}"
+                text = "${if (h.tailnet) "Tailnet" else "局域网"} · ${h.hostAddress}:${h.port}"
                 setTextColor(ContextCompat.getColor(this@MainActivity, R.color.dc_muted))
                 textSize = 12f
             })

@@ -44,7 +44,7 @@
                     android:layout_width="0dp"
                     android:layout_height="wrap_content"
                     android:layout_weight="1"
-                    android:text="局域网广播"
+                    android:text="发现广播"
                     android:textColor="@color/dc_text"
                     android:textSize="15sp"
                     android:textStyle="bold" />
@@ -66,7 +66,7 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="4dp"
-                android:text="正在扫描局域网广播…"
+                android:text="正在搜索局域网和 Tailnet 广播…"
                 android:textColor="@color/dc_muted"
                 android:textSize="12sp" />
 
