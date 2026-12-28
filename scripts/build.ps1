@@ -1,5 +1,5 @@
 [CmdletBinding()]
-param([switch]$SkipChecks, [switch]$IncludePortable, [switch]$IncludeMacOS, [switch]$UseGitArchive, [ValidateSet('normal', 'important')][string]$Importance = 'normal')
+param([switch]$SkipChecks, [switch]$IncludeMacOS, [switch]$UseGitArchive, [ValidateSet('normal', 'important')][string]$Importance = 'normal')
 $ErrorActionPreference = 'Stop'
 $projectRoot = Split-Path -Parent $PSScriptRoot
 Push-Location $projectRoot
@@ -42,14 +42,11 @@ try {
     New-Item -ItemType Directory -Force "$outputDirectory/Drivers" | Out-Null
     Copy-Item -LiteralPath $driverArchive -Destination "$outputDirectory/Drivers/VBCABLE_Driver_Pack46.zip"
     Copy-Item -LiteralPath docs/driver-first-use.txt -Destination "$outputDirectory/Drivers/首次使用说明.txt"
-    if ($IncludePortable) {
-        Compress-Archive -Path "$outputDirectory/*" -DestinationPath "artifacts/DormCast-$version-win-x64.zip" -Force
-    }
     & "$PSScriptRoot/package-source.ps1" -UseGitArchive:$UseGitArchive
     $iscc = Join-Path $projectRoot '.tools/innosetup/ISCC.exe'
     if (-not (Test-Path -LiteralPath $iscc)) { $iscc = (Get-Command ISCC.exe -ErrorAction Stop).Source }
     & $iscc "/DAppVersion=$version" "/DPayloadDir=$(Join-Path $projectRoot $outputDirectory)" "$PSScriptRoot/installer.iss"
     if ($LASTEXITCODE -ne 0) { throw 'Installer compilation failed.' }
-    & "$PSScriptRoot/package-release.ps1" -Importance $Importance -IncludePortable:$IncludePortable -IncludeMacOS:$IncludeMacOS
+    & "$PSScriptRoot/package-release.ps1" -Importance $Importance -IncludeMacOS:$IncludeMacOS
 }
 finally { Pop-Location }

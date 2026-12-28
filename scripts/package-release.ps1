@@ -1,5 +1,5 @@
 [CmdletBinding()]
-param([switch]$IncludePortable, [switch]$IncludeMacOS, [ValidateSet('normal', 'important')][string]$Importance = 'normal')
+param([switch]$IncludeMacOS, [ValidateSet('normal', 'important')][string]$Importance = 'normal')
 $ErrorActionPreference = 'Stop'
 $projectRoot = Split-Path -Parent $PSScriptRoot
 [xml]$project = Get-Content -LiteralPath "$projectRoot/src/DormCast.Desktop/DormCast.Desktop.csproj" -Raw
@@ -32,7 +32,6 @@ $manifest = [ordered]@{ tag_name = "v$version"; draft = $false; prerelease = $fa
 $utf8 = [Text.UTF8Encoding]::new($false)
 [IO.File]::WriteAllText("$dir/update.json", $manifest, $utf8)
 $names += @("$prefix-source.zip", 'update.json')
-if ($IncludePortable) { $names += "$prefix-win-x64.zip" }
 $checksums = foreach ($name in $names) { "$(Get-ReleaseHash $name)  $name" }
 [IO.File]::WriteAllLines("$dir/SHA256SUMS.txt", $checksums, $utf8)
 Write-Host "Packaged $($names.Count) files and SHA256SUMS.txt for v$version."
